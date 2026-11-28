@@ -1,0 +1,29 @@
+using Microsoft.Extensions.DependencyInjection;
+using Orchestrator.Application.Common.Interfaces;
+using Orchestrator.Infrastructure.ExecutionEngine;
+using Orchestrator.Infrastructure.Identity;
+using Orchestrator.Infrastructure.Persistence;
+
+namespace Orchestrator.Infrastructure;
+
+public static class DependencyInjection
+{
+    public static IServiceCollection AddInfrastructure(this IServiceCollection services)
+    {
+        // Singleton seeded data store & repositories
+        services.AddSingleton<InMemoryDataStore>();
+        services.AddScoped<IAgentRepository, InMemoryAgentRepository>();
+        services.AddScoped<IWorkflowRepository, InMemoryWorkflowRepository>();
+        services.AddScoped<IWorkflowRunRepository, InMemoryWorkflowRunRepository>();
+
+        // Identity Seam (Phase 001 No-Auth)
+        services.AddScoped<ICurrentUserContext, AnonymousUserContext>();
+
+        // Producer-Consumer Execution Engine & SSE Event Stream
+        services.AddSingleton<IWorkflowExecutionQueue, ChannelWorkflowExecutionQueue>();
+        services.AddSingleton<IWorkflowEventStream, InMemoryWorkflowEventStream>();
+        services.AddHostedService<WorkflowExecutionWorker>();
+
+        return services;
+    }
+}

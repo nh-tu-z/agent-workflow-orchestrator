@@ -1,0 +1,32 @@
+using Orchestrator.Domain.Agents;
+using Orchestrator.Domain.Executions;
+using Orchestrator.Domain.Workflows;
+
+namespace Orchestrator.Application.Common.Interfaces;
+
+public interface IAgentRepository
+{
+    Task<IReadOnlyList<Agent>> ListAsync(CancellationToken cancellationToken = default);
+    Task<Agent?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<bool> ExistsByNameAsync(string name, Guid? excludeId = null, CancellationToken cancellationToken = default);
+    Task AddAsync(Agent agent, CancellationToken cancellationToken = default);
+    Task UpdateAsync(Agent agent, CancellationToken cancellationToken = default);
+    Task DeleteAsync(Agent agent, CancellationToken cancellationToken = default);
+}
+
+public interface IWorkflowRepository
+{
+    Task<IReadOnlyList<Workflow>> ListAsync(CancellationToken cancellationToken = default);
+    Task<Workflow?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task AddAsync(Workflow workflow, CancellationToken cancellationToken = default);
+    Task UpdateAsync(Workflow workflow, CancellationToken cancellationToken = default);
+    Task DeleteAsync(Workflow workflow, CancellationToken cancellationToken = default);
+}
+
+public interface IWorkflowRunRepository
+{
+    Task<IReadOnlyList<WorkflowRun>> ListAsync(Guid? workflowId = null, CancellationToken cancellationToken = default);
+    Task<WorkflowRun?> GetByIdAsync(Guid runId, CancellationToken cancellationToken = default);
+    Task AddAsync(WorkflowRun run, CancellationToken cancellationToken = default);
+    Task UpdateAsync(WorkflowRun run, CancellationToken cancellationToken = default);
+}
