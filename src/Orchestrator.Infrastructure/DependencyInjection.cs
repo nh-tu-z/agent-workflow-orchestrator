@@ -4,6 +4,7 @@ using Orchestrator.Infrastructure.AgentProviders.Antigravity;
 using Orchestrator.Infrastructure.ExecutionEngine;
 using Orchestrator.Infrastructure.Identity;
 using Orchestrator.Infrastructure.Persistence;
+using Orchestrator.Infrastructure.Workspaces;
 
 namespace Orchestrator.Infrastructure;
 
@@ -20,6 +21,11 @@ public static class DependencyInjection
 
         // Antigravity Cloud Code OAuth & Usage Limit Provider Service
         services.AddSingleton<IAgentUsageProviderService, AntigravityCloudCodeUsageService>();
+
+        // Workspace Management (JSON File Persistence, Antigravity Session Scanner & Local Folder Browser)
+        services.AddSingleton<IWorkspaceRepository>(_ => new JsonFileWorkspaceRepository());
+        services.AddSingleton<IWorkspaceSessionScanner>(_ => new AntigravityWorkspaceSessionScanner());
+        services.AddSingleton<ILocalDirectoryBrowser, LocalDirectoryBrowser>();
 
         // Identity Seam (Phase 001 No-Auth)
         services.AddScoped<ICurrentUserContext, AnonymousUserContext>();

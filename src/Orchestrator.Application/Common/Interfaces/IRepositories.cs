@@ -2,6 +2,7 @@ using Orchestrator.Domain.AgentConfigs;
 using Orchestrator.Domain.Agents;
 using Orchestrator.Domain.Executions;
 using Orchestrator.Domain.Workflows;
+using Orchestrator.Domain.Workspaces;
 
 namespace Orchestrator.Application.Common.Interfaces;
 
@@ -40,4 +41,14 @@ public interface IWorkflowRunRepository
     Task<WorkflowRun?> GetByIdAsync(Guid runId, CancellationToken cancellationToken = default);
     Task AddAsync(WorkflowRun run, CancellationToken cancellationToken = default);
     Task UpdateAsync(WorkflowRun run, CancellationToken cancellationToken = default);
+}
+
+public interface IWorkspaceRepository
+{
+    Task<IReadOnlyList<Workspace>> ListAsync(CancellationToken cancellationToken = default);
+    Task<Workspace?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<bool> ExistsByFolderPathAsync(string normalizedFolderPath, Guid? excludeId = null, CancellationToken cancellationToken = default);
+    Task AddAsync(Workspace workspace, CancellationToken cancellationToken = default);
+    Task UpdateAsync(Workspace workspace, CancellationToken cancellationToken = default);
+    Task DeleteAsync(Workspace workspace, CancellationToken cancellationToken = default);
 }

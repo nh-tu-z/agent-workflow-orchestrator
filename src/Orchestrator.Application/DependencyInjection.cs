@@ -6,6 +6,7 @@ using Orchestrator.Application.Features.AgentConfigs;
 using Orchestrator.Application.Features.Agents;
 using Orchestrator.Application.Features.Executions;
 using Orchestrator.Application.Features.Workflows;
+using Orchestrator.Application.Features.Workspaces;
 
 namespace Orchestrator.Application;
 
@@ -45,6 +46,15 @@ public static class DependencyInjection
         services.AddScoped<ICommandHandler<StartWorkflowRunCommand, StartWorkflowRunAcceptedResponse>, StartWorkflowRunHandler>();
         services.AddScoped<IQueryHandler<GetWorkflowRunByIdQuery, WorkflowRunResponse>, GetWorkflowRunByIdHandler>();
         services.AddScoped<IQueryHandler<ListWorkflowRunsQuery, IReadOnlyList<WorkflowRunResponse>>, ListWorkflowRunsHandler>();
+
+        // Workspace Slice Handlers
+        services.AddScoped<IQueryHandler<ListWorkspacesQuery, IReadOnlyList<WorkspaceResponse>>, ListWorkspacesHandler>();
+        services.AddScoped<IQueryHandler<GetWorkspaceByIdQuery, WorkspaceResponse>, GetWorkspaceByIdHandler>();
+        services.AddScoped<ICommandHandler<CreateWorkspaceCommand, WorkspaceResponse>, CreateWorkspaceHandler>();
+        services.AddScoped<ICommandHandler<UpdateWorkspaceCommand, WorkspaceResponse>, UpdateWorkspaceHandler>();
+        services.AddScoped<ICommandHandler<DeleteWorkspaceCommand>, DeleteWorkspaceHandler>();
+        services.AddScoped<IQueryHandler<ListWorkspaceSessionsQuery, WorkspaceSessionsSummaryDto>, ListWorkspaceSessionsHandler>();
+        services.AddScoped<IQueryHandler<BrowseLocalDirectoriesQuery, LocalDirectoryBrowseResultDto>, BrowseLocalDirectoriesHandler>();
 
         return services;
     }
