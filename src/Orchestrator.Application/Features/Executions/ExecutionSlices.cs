@@ -17,7 +17,15 @@ public sealed record NodeExecutionStepDto(
     int CompletionTokens,
     long DurationMs,
     DateTimeOffset StartedAtUtc,
-    DateTimeOffset? CompletedAtUtc)
+    DateTimeOffset? CompletedAtUtc,
+    string? ToolName = null,
+    string? ToolCategory = null,
+    string? ToolRiskLevel = null,
+    int? OriginalOutputTokens = null,
+    bool IsOutputTruncated = false,
+    string? PaginationCursor = null,
+    string? ApprovedBy = null,
+    DateTimeOffset? ApprovedAtUtc = null)
 {
     public static NodeExecutionStepDto FromDomain(NodeExecutionStep step) =>
         new(
@@ -31,7 +39,15 @@ public sealed record NodeExecutionStepDto(
             step.CompletionTokens,
             step.DurationMs,
             step.StartedAtUtc,
-            step.CompletedAtUtc);
+            step.CompletedAtUtc,
+            step.ToolName,
+            step.ToolCategory,
+            step.ToolRiskLevel,
+            step.OriginalOutputTokens,
+            step.IsOutputTruncated,
+            step.PaginationCursor,
+            step.ApprovedBy,
+            step.ApprovedAtUtc);
 }
 
 public sealed record WorkflowRunResponse(
@@ -144,5 +160,45 @@ public sealed class ListWorkflowRunsHandler(IWorkflowRunRepository runRepository
         var runs = await runRepository.ListAsync(query.WorkflowId, cancellationToken);
         IReadOnlyList<WorkflowRunResponse> response = runs.Select(WorkflowRunResponse.FromDomain).ToList();
         return Result.Success(response);
+    }
+}
+
+// 4. Resolve HITL Step Approval Slice (Approve or Reject WaitingForApproval Step)
+public sealed record ResolveStepApprovalCommand(
+    Guid RunId,
+    string NodeId,
+    bool Approved,
+    string? Comment = null) : ICommand<WorkflowRunResponse>;
+
+public sealed class ResolveStepApprovalHandler(
+    IWorkflowRunRepository runRepository,
+    IWorkflowApprovalGate approvalGate,
+    ICurrentUserContext currentUser)
+    : ICommandHandler<ResolveStepApprovalCommand, WorkflowRunResponse>
+{
+    public async Task<Result<WorkflowRunResponse>> HandleAsync(
+        ResolveStepApprovalCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        var run = await runRepository.GetByIdAsync(command.RunId, cancellationToken);
+        if (run is null)
+        {
+            return Result.Failure<WorkflowRunResponse>(ExecutionErrors.NotFound(command.RunId));
+        }
+
+        var resolved = approvalGate.TryResolveApproval(
+            command.RunId,
+            command.NodeId,
+            command.Approved,
+            currentUser.UserName,
+            command.Comment);
+
+        if (!resolved)
+        {
+            return Result.Failure<WorkflowRunResponse>(
+                ExecutionErrors.ApprovalNotPending(command.RunId, command.NodeId));
+        }
+
+        return Result.Success(WorkflowRunResponse.FromDomain(run));
     }
 }

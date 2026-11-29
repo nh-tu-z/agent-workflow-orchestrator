@@ -1,0 +1,47 @@
+title = "Agent Workflow Orchestrator - Gitleaks Configuration"
+
+[extend]
+# Extend the official default Gitleaks ruleset (covers AWS, GCP, Azure, GitHub, OpenAI, Anthropic, JWT, private keys, etc.)
+useDefault = true
+
+[[rules]]
+id = "google-oauth-access-token"
+description = "Google OAuth2 Access Token (ya29.*)"
+regex = '''ya29\.[0-9A-Za-z\-_]{20,}'''
+tags = ["secret", "google", "oauth", "antigravity"]
+
+[[rules]]
+id = "google-oauth-refresh-token"
+description = "Google OAuth2 Refresh Token (1//*)"
+regex = '''1//[0-9A-Za-z\-_]{20,}'''
+tags = ["secret", "google", "oauth", "antigravity"]
+
+[[rules]]
+id = "connection-string-password"
+description = "Database Connection String with non-placeholder password"
+regex = '''(?i)(?:Password|Pwd)\s*=\s*([^\s;"']{8,})'''
+secretGroup = 1
+tags = ["secret", "database", "connection-string"]
+  [[rules.allowlists]]
+  description = "Ignore common local development placeholder passwords"
+  regexTarget = "secret"
+  regexes = [
+    '''(?i)^(postgres|password|admin|root|local|dev|test|changeme|your[_-]?password|\$\{.*\}|<.*>)$'''
+  ]
+
+[allowlist]
+description = "Global allowlist for build artifacts, lock files, and unit test fixtures"
+paths = [
+  '''(^|/)(bin|obj|TestResults|\.vs|\.idea)/''',
+  '''(^|/)tests/.*Tests\.cs$''',
+  '''\.gitleaks\.toml$''',
+]
+regexTarget = "line"
+regexes = [
+  # Dummy/fixture tokens used in unit tests
+  '''ya29\.mock[-_a-zA-Z0-9]*''',
+  '''ya29\.test[-_a-zA-Z0-9]*''',
+  '''ya29\.dummy[-_a-zA-Z0-9]*''',
+  '''1//mock[-_a-zA-Z0-9]*''',
+  '''1//test[-_a-zA-Z0-9]*''',
+]

@@ -99,6 +99,8 @@ public sealed record AgentUsageSummaryDto(
 
 public interface IAgentUsageProviderService
 {
+    AiAgentProviderType ProviderType { get; }
+
     Task<Result<AgentConnectionTestResultDto>> TestConnectionAndFetchQuotaAsync(
         AgentConnectionConfig config,
         bool forceRefresh = false,
@@ -107,4 +109,9 @@ public interface IAgentUsageProviderService
     AgentAccountTokenUsageDto AggregateAccountTokenUsage(
         string? accountEmail = null,
         bool forceRefresh = false);
+}
+
+public interface IAgentUsageProviderRegistry
+{
+    IAgentUsageProviderService? Resolve(AiAgentProviderType providerType);
 }

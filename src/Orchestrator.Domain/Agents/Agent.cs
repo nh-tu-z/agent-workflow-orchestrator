@@ -32,7 +32,8 @@ public sealed class Agent : AggregateRoot<Guid>
         string systemPrompt,
         double temperature,
         int maxTokens,
-        IEnumerable<string> tools) : base(id)
+        IEnumerable<string> tools,
+        bool exposeAsTool = false) : base(id)
     {
         Name = name;
         Role = role;
@@ -43,6 +44,7 @@ public sealed class Agent : AggregateRoot<Guid>
         Temperature = temperature;
         MaxTokens = maxTokens;
         IsActive = true;
+        ExposeAsTool = exposeAsTool;
         _tools.AddRange(tools.Distinct(StringComparer.OrdinalIgnoreCase));
     }
 
@@ -55,6 +57,7 @@ public sealed class Agent : AggregateRoot<Guid>
     public double Temperature { get; private set; } = 0.2;
     public int MaxTokens { get; private set; } = 4096;
     public bool IsActive { get; private set; } = true;
+    public bool ExposeAsTool { get; private set; }
     public IReadOnlyList<string> Tools => _tools.AsReadOnly();
 
     public static Result<Agent> Create(
@@ -66,7 +69,8 @@ public sealed class Agent : AggregateRoot<Guid>
         string systemPrompt,
         double temperature = 0.2,
         int maxTokens = 4096,
-        IEnumerable<string>? tools = null)
+        IEnumerable<string>? tools = null,
+        bool exposeAsTool = false)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -88,7 +92,8 @@ public sealed class Agent : AggregateRoot<Guid>
             systemPrompt.Trim(),
             temperature,
             maxTokens <= 0 ? 4096 : maxTokens,
-            tools ?? []);
+            tools ?? [],
+            exposeAsTool);
 
         return Result.Success(agent);
     }
@@ -103,7 +108,8 @@ public sealed class Agent : AggregateRoot<Guid>
         double temperature,
         int maxTokens,
         bool isActive,
-        IEnumerable<string>? tools)
+        IEnumerable<string>? tools,
+        bool exposeAsTool = false)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -124,6 +130,7 @@ public sealed class Agent : AggregateRoot<Guid>
         Temperature = temperature;
         MaxTokens = maxTokens <= 0 ? 4096 : maxTokens;
         IsActive = isActive;
+        ExposeAsTool = exposeAsTool;
 
         _tools.Clear();
         if (tools is not null)

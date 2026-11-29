@@ -199,6 +199,7 @@ public static partial class AntigravityLocalTokenExtractor
     {
         string? accessToken = null;
         string? refreshToken = null;
+        DateTimeOffset? expiryUtc = null;
         string? accountEmail = TryExtractAccountEmailFromText(content);
 
         const string marker = "antigravityUnifiedStateSync.oauthToken";
@@ -227,13 +228,13 @@ public static partial class AntigravityLocalTokenExtractor
             }
 
             var searchRegion = content.Substring(valueStart, windowLength);
-            TryExtractTokensFromTextOrNestedBase64(searchRegion, maxDepth: 3, ref accessToken, ref refreshToken);
+            TryExtractTokensFromTextOrNestedBase64(searchRegion, maxDepth: 3, ref accessToken, ref refreshToken, ref expiryUtc);
         }
 
         // 2. Fallback: scan full content for direct ASCII tokens or nested Base64 blocks if still not found
         if (string.IsNullOrWhiteSpace(accessToken) && string.IsNullOrWhiteSpace(refreshToken))
         {
-            TryExtractTokensFromTextOrNestedBase64(content, maxDepth: 3, ref accessToken, ref refreshToken);
+            TryExtractTokensFromTextOrNestedBase64(content, maxDepth: 3, ref accessToken, ref refreshToken, ref expiryUtc);
         }
 
         if (string.IsNullOrWhiteSpace(accessToken) && string.IsNullOrWhiteSpace(refreshToken))
@@ -244,7 +245,7 @@ public static partial class AntigravityLocalTokenExtractor
         return new ExtractedAntigravityCredentials(
             accessToken,
             refreshToken,
-            null,
+            expiryUtc,
             null,
             null,
             sourceLocation,
@@ -309,7 +310,8 @@ public static partial class AntigravityLocalTokenExtractor
         string region,
         int maxDepth,
         ref string? accessToken,
-        ref string? refreshToken)
+        ref string? refreshToken,
+        ref DateTimeOffset? expiryUtc)
     {
         var accessMatches = AccessTokenRegex().Matches(region);
         if (accessMatches.Count > 0)
@@ -330,17 +332,28 @@ public static partial class AntigravityLocalTokenExtractor
 
         foreach (Match b64Match in Regex.Matches(region, @"[A-Za-z0-9+/]{40,}={0,2}"))
         {
-            var decoded = TryDecodeBase64Utf8(b64Match.Value);
+            var decodedBytes = TryDecodeBase64Bytes(b64Match.Value);
+            if (decodedBytes is null || decodedBytes.Length == 0)
+            {
+                continue;
+            }
+
+            var decoded = Encoding.UTF8.GetString(decodedBytes);
             if (string.IsNullOrEmpty(decoded))
             {
                 continue;
             }
 
-            TryExtractTokensFromTextOrNestedBase64(decoded, maxDepth - 1, ref accessToken, ref refreshToken);
+            if (TryExtractProtobufTimestampUtc(decodedBytes) is { } parsedExpiry)
+            {
+                expiryUtc = parsedExpiry;
+            }
+
+            TryExtractTokensFromTextOrNestedBase64(decoded, maxDepth - 1, ref accessToken, ref refreshToken, ref expiryUtc);
         }
     }
 
-    private static string? TryDecodeBase64Utf8(string candidate)
+    private static byte[]? TryDecodeBase64Bytes(string candidate)
     {
         var trimmed = candidate.Trim();
         var rem = trimmed.Length % 4;
@@ -360,13 +373,63 @@ public static partial class AntigravityLocalTokenExtractor
 
         try
         {
-            var bytes = Convert.FromBase64String(trimmed);
-            return Encoding.UTF8.GetString(bytes);
+            return Convert.FromBase64String(trimmed);
         }
         catch
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Extracts the OAuthTokenInfo field 4 (tag 0x22 = field 4 length-delimited google.protobuf.Timestamp)
+    /// containing field 1 (tag 0x08 = int64 unix seconds varint).
+    /// </summary>
+    private static DateTimeOffset? TryExtractProtobufTimestampUtc(byte[] payload)
+    {
+        for (var i = 0; i < payload.Length - 4; i++)
+        {
+            if (payload[i] != 0x22)
+            {
+                continue;
+            }
+
+            int msgLen = payload[i + 1];
+            if (msgLen is < 2 or > 16 || i + 2 + msgLen > payload.Length)
+            {
+                continue;
+            }
+
+            if (payload[i + 2] != 0x08)
+            {
+                continue;
+            }
+
+            long seconds = 0;
+            var shift = 0;
+            var pos = i + 3;
+            var end = i + 2 + msgLen;
+
+            while (pos < end && shift < 64)
+            {
+                var b = payload[pos++];
+                seconds |= (long)(b & 0x7F) << shift;
+                if ((b & 0x80) == 0)
+                {
+                    break;
+                }
+
+                shift += 7;
+            }
+
+            // Reasonable Unix timestamp bounds (2020-01-01 to 2100-01-01)
+            if (seconds is >= 1_577_836_800L and <= 4_102_444_800L)
+            {
+                return DateTimeOffset.FromUnixTimeSeconds(seconds);
+            }
+        }
+
+        return null;
     }
 
     private static string? TryGetString(JsonElement element, string propertyName)

@@ -69,9 +69,9 @@ public sealed class GetSupportedAgentProvidersHandler
             AiAgentProviderType.Claude.ToString(),
             "Anthropic Claude",
             "Anthropic",
-            "Claude Code & Anthropic Max/Pro subscription integration. Planned for upcoming research phase.",
-            false,
-            "Researching"),
+            "Claude Code OAuth subscription (Pro/Max, ~/.claude/.credentials.json) or Anthropic API key (sk-ant-...). Usage windows (5h / 7d) and local token usage.",
+            true,
+            "Supported"),
         new(
             AiAgentProviderType.Cursor.ToString(),
             "Cursor AI",
@@ -118,7 +118,23 @@ public sealed class ListAgentConfigsHandler(IAgentConfigRepository repository)
 }
 
 // 3. Get Active Agent Config Slice
-public sealed record GetActiveAgentConfigQuery : IQuery<AgentConfigResponse?>;
+public static class AgentProviderParser
+{
+    public static bool TryParse(string? value, out AiAgentProviderType provider) =>
+        Enum.TryParse(value, ignoreCase: true, out provider) && Enum.IsDefined(provider);
+
+    public static Result<IAgentUsageProviderService> ResolveService(
+        this IAgentUsageProviderRegistry registry,
+        AiAgentProviderType provider)
+    {
+        var service = registry.Resolve(provider);
+        return service is null
+            ? Result.Failure<IAgentUsageProviderService>(AgentConfigErrors.UnsupportedProvider(provider.ToString()))
+            : Result.Success(service);
+    }
+}
+
+public sealed record GetActiveAgentConfigQuery(string? Provider = null) : IQuery<AgentConfigResponse?>;
 
 public sealed class GetActiveAgentConfigHandler(IAgentConfigRepository repository)
     : IQueryHandler<GetActiveAgentConfigQuery, AgentConfigResponse?>
@@ -127,7 +143,20 @@ public sealed class GetActiveAgentConfigHandler(IAgentConfigRepository repositor
         GetActiveAgentConfigQuery query,
         CancellationToken cancellationToken = default)
     {
-        var active = await repository.GetActiveAsync(cancellationToken);
+        AgentConnectionConfig? active;
+        if (string.IsNullOrWhiteSpace(query.Provider))
+        {
+            active = await repository.GetActiveAsync(cancellationToken);
+        }
+        else if (AgentProviderParser.TryParse(query.Provider, out var provider))
+        {
+            active = await repository.GetActiveAsync(provider, cancellationToken);
+        }
+        else
+        {
+            return Result.Failure<AgentConfigResponse?>(AgentConfigErrors.UnsupportedProvider(query.Provider));
+        }
+
         return Result.Success(active is null ? null : AgentConfigResponse.FromDomain(active));
     }
 }
@@ -201,7 +230,7 @@ public sealed class CreateAgentConfigHandler(
                 AgentConfigErrors.UnsupportedProvider(command.ProviderType));
         }
 
-        if (providerType != AiAgentProviderType.Antigravity)
+        if (!AgentProviderCapabilities.IsSupported(providerType))
         {
             return Result.Failure<AgentConfigResponse>(
                 AgentConfigErrors.UnsupportedProvider(providerType.ToString()));
@@ -213,8 +242,8 @@ public sealed class CreateAgentConfigHandler(
                 Error.Validation("AgentConfigs.InvalidCredentialSource", $"Invalid credential source '{command.CredentialSource}'."));
         }
 
-        // Only 1 AI Agent config supported at the current time
-        var existingActive = await repository.GetActiveAsync(cancellationToken);
+        // One active AI Agent config per provider
+        var existingActive = await repository.GetActiveAsync(providerType, cancellationToken);
         if (existingActive is not null)
         {
             return Result.Failure<AgentConfigResponse>(AgentConfigErrors.SingleActiveConfigLimitReached);
@@ -271,10 +300,19 @@ public sealed class UpdateAgentConfigHandler(IAgentConfigRepository repository)
         }
 
         if (!Enum.TryParse<AiAgentProviderType>(command.ProviderType, ignoreCase: true, out var providerType) ||
-            providerType != AiAgentProviderType.Antigravity)
+            !AgentProviderCapabilities.IsSupported(providerType))
         {
             return Result.Failure<AgentConfigResponse>(
                 AgentConfigErrors.UnsupportedProvider(command.ProviderType));
+        }
+
+        if (providerType != config.ProviderType)
+        {
+            var otherActive = await repository.GetActiveAsync(providerType, cancellationToken);
+            if (otherActive is not null && otherActive.Id != config.Id)
+            {
+                return Result.Failure<AgentConfigResponse>(AgentConfigErrors.SingleActiveConfigLimitReached);
+            }
         }
 
         if (!Enum.TryParse<CredentialSourceType>(command.CredentialSource, ignoreCase: true, out var credentialSource))
@@ -331,7 +369,7 @@ public sealed record TestSavedAgentConnectionCommand(Guid Id) : ICommand<AgentCo
 
 public sealed class TestSavedAgentConnectionHandler(
     IAgentConfigRepository repository,
-    IAgentUsageProviderService usageProviderService)
+    IAgentUsageProviderRegistry providerRegistry)
     : ICommandHandler<TestSavedAgentConnectionCommand, AgentConnectionTestResultDto>
 {
     public async Task<Result<AgentConnectionTestResultDto>> HandleAsync(
@@ -344,7 +382,13 @@ public sealed class TestSavedAgentConnectionHandler(
             return Result.Failure<AgentConnectionTestResultDto>(AgentConfigErrors.NotFound(command.Id));
         }
 
-        var testResult = await usageProviderService.TestConnectionAndFetchQuotaAsync(
+        var serviceResult = providerRegistry.ResolveService(config.ProviderType);
+        if (serviceResult.IsFailure)
+        {
+            return Result.Failure<AgentConnectionTestResultDto>(serviceResult.Error);
+        }
+
+        var testResult = await serviceResult.Value.TestConnectionAndFetchQuotaAsync(
             config,
             forceRefresh: true,
             cancellationToken);
@@ -384,7 +428,7 @@ public sealed record TestPreviewAgentConnectionCommand(
 
 public sealed class TestPreviewAgentConnectionHandler(
     IAgentConfigRepository repository,
-    IAgentUsageProviderService usageProviderService)
+    IAgentUsageProviderRegistry providerRegistry)
     : ICommandHandler<TestPreviewAgentConnectionCommand, AgentConnectionTestResultDto>
 {
     public async Task<Result<AgentConnectionTestResultDto>> HandleAsync(
@@ -392,7 +436,7 @@ public sealed class TestPreviewAgentConnectionHandler(
         CancellationToken cancellationToken = default)
     {
         if (!Enum.TryParse<AiAgentProviderType>(command.ProviderType, ignoreCase: true, out var providerType) ||
-            providerType != AiAgentProviderType.Antigravity)
+            !AgentProviderCapabilities.IsSupported(providerType))
         {
             return Result.Failure<AgentConnectionTestResultDto>(
                 AgentConfigErrors.UnsupportedProvider(command.ProviderType));
@@ -404,7 +448,7 @@ public sealed class TestPreviewAgentConnectionHandler(
                 Error.Validation("AgentConfigs.InvalidCredentialSource", $"Invalid credential source '{command.CredentialSource}'."));
         }
 
-        var existingActive = await repository.GetActiveAsync(cancellationToken);
+        var existingActive = await repository.GetActiveAsync(providerType, cancellationToken);
         var effectiveAccessToken = !string.IsNullOrWhiteSpace(command.AccessToken)
             ? command.AccessToken
             : existingActive?.AccessToken;
@@ -413,7 +457,7 @@ public sealed class TestPreviewAgentConnectionHandler(
             : existingActive?.RefreshToken;
 
         var tempConfigResult = AgentConnectionConfig.Create(
-            string.IsNullOrWhiteSpace(command.DisplayName) ? "Antigravity Test Preview" : command.DisplayName,
+            string.IsNullOrWhiteSpace(command.DisplayName) ? $"{providerType} Test Preview" : command.DisplayName,
             providerType,
             credentialSource,
             command.LocalCredentialPath,
@@ -430,7 +474,13 @@ public sealed class TestPreviewAgentConnectionHandler(
             return Result.Failure<AgentConnectionTestResultDto>(tempConfigResult.Error);
         }
 
-        var testResult = await usageProviderService.TestConnectionAndFetchQuotaAsync(
+        var serviceResult = providerRegistry.ResolveService(providerType);
+        if (serviceResult.IsFailure)
+        {
+            return Result.Failure<AgentConnectionTestResultDto>(serviceResult.Error);
+        }
+
+        var testResult = await serviceResult.Value.TestConnectionAndFetchQuotaAsync(
             tempConfigResult.Value,
             forceRefresh: true,
             cancellationToken);
@@ -452,23 +502,43 @@ public sealed class TestPreviewAgentConnectionHandler(
 }
 
 // 10. Get Active Agent Usage Limit Summary Slice (For Overview Dashboard)
-public sealed record GetActiveAgentUsageQuery(bool ForceRefresh = false) : IQuery<AgentUsageSummaryDto>;
+public sealed record GetActiveAgentUsageQuery(bool ForceRefresh = false, string? Provider = null) : IQuery<AgentUsageSummaryDto>;
 
 public sealed class GetActiveAgentUsageHandler(
     IAgentConfigRepository repository,
-    IAgentUsageProviderService usageProviderService)
+    IAgentUsageProviderRegistry providerRegistry)
     : IQueryHandler<GetActiveAgentUsageQuery, AgentUsageSummaryDto>
 {
     public async Task<Result<AgentUsageSummaryDto>> HandleAsync(
         GetActiveAgentUsageQuery query,
         CancellationToken cancellationToken = default)
     {
-        var activeConfig = await repository.GetActiveAsync(cancellationToken);
+        AgentConnectionConfig? activeConfig;
+        if (string.IsNullOrWhiteSpace(query.Provider))
+        {
+            activeConfig = await repository.GetActiveAsync(cancellationToken);
+        }
+        else if (AgentProviderParser.TryParse(query.Provider, out var requested))
+        {
+            activeConfig = await repository.GetActiveAsync(requested, cancellationToken);
+        }
+        else
+        {
+            return Result.Failure<AgentUsageSummaryDto>(AgentConfigErrors.UnsupportedProvider(query.Provider));
+        }
+
         if (activeConfig is null)
         {
             return Result.Failure<AgentUsageSummaryDto>(AgentConfigErrors.ActiveConfigNotFound);
         }
 
+        var serviceResult = providerRegistry.ResolveService(activeConfig.ProviderType);
+        if (serviceResult.IsFailure)
+        {
+            return Result.Failure<AgentUsageSummaryDto>(serviceResult.Error);
+        }
+
+        var usageProviderService = serviceResult.Value;
         var quotaResult = await usageProviderService.TestConnectionAndFetchQuotaAsync(
             activeConfig,
             forceRefresh: query.ForceRefresh,
@@ -522,18 +592,39 @@ public sealed class GetActiveAgentUsageHandler(
 }
 
 // 11. Get Active Account Token Usage Aggregation Slice (Token In, Cached Token, Token Out across all local Brain sessions)
-public sealed record GetActiveAccountTokenUsageQuery(bool ForceRefresh = false) : IQuery<AgentAccountTokenUsageDto>;
+public sealed record GetActiveAccountTokenUsageQuery(bool ForceRefresh = false, string? Provider = null) : IQuery<AgentAccountTokenUsageDto>;
 
 public sealed class GetActiveAccountTokenUsageHandler(
     IAgentConfigRepository repository,
-    IAgentUsageProviderService usageProviderService)
+    IAgentUsageProviderRegistry providerRegistry)
     : IQueryHandler<GetActiveAccountTokenUsageQuery, AgentAccountTokenUsageDto>
 {
     public async Task<Result<AgentAccountTokenUsageDto>> HandleAsync(
         GetActiveAccountTokenUsageQuery query,
         CancellationToken cancellationToken = default)
     {
-        var activeConfig = await repository.GetActiveAsync(cancellationToken);
+        AgentConnectionConfig? activeConfig;
+        AiAgentProviderType provider;
+        if (string.IsNullOrWhiteSpace(query.Provider))
+        {
+            activeConfig = await repository.GetActiveAsync(cancellationToken);
+            provider = activeConfig?.ProviderType ?? AiAgentProviderType.Antigravity;
+        }
+        else if (AgentProviderParser.TryParse(query.Provider, out provider))
+        {
+            activeConfig = await repository.GetActiveAsync(provider, cancellationToken);
+        }
+        else
+        {
+            return Result.Failure<AgentAccountTokenUsageDto>(AgentConfigErrors.UnsupportedProvider(query.Provider));
+        }
+
+        var serviceResult = providerRegistry.ResolveService(provider);
+        if (serviceResult.IsFailure)
+        {
+            return Result.Failure<AgentAccountTokenUsageDto>(serviceResult.Error);
+        }
+
         string? preferredEmail = null;
 
         // If the user gave the config display name an email address, use it as a fallback hint
@@ -542,7 +633,7 @@ public sealed class GetActiveAccountTokenUsageHandler(
             preferredEmail = activeConfig.DisplayName;
         }
 
-        var usage = usageProviderService.AggregateAccountTokenUsage(
+        var usage = serviceResult.Value.AggregateAccountTokenUsage(
             accountEmail: preferredEmail,
             forceRefresh: query.ForceRefresh);
 

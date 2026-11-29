@@ -112,6 +112,15 @@ public sealed class InMemoryAgentConfigRepository(InMemoryDataStore store) : IAg
         return Task.FromResult(active);
     }
 
+    public Task<AgentConnectionConfig?> GetActiveAsync(AiAgentProviderType providerType, CancellationToken cancellationToken = default)
+    {
+        var active = store.AgentConfigs.Values
+            .Where(c => c.IsActive && c.ProviderType == providerType)
+            .OrderByDescending(c => c.UpdatedAtUtc ?? c.CreatedAtUtc)
+            .FirstOrDefault();
+        return Task.FromResult(active);
+    }
+
     public Task AddAsync(AgentConnectionConfig config, CancellationToken cancellationToken = default)
     {
         store.AgentConfigs[config.Id] = config;

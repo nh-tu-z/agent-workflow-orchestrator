@@ -24,7 +24,6 @@ public sealed class AgentConnectionConfigTests
     }
 
     [Theory]
-    [InlineData(AiAgentProviderType.Claude)]
     [InlineData(AiAgentProviderType.Cursor)]
     [InlineData(AiAgentProviderType.GitHubCopilot)]
     [InlineData(AiAgentProviderType.Codex)]
@@ -106,12 +105,15 @@ public sealed class AgentConnectionConfigTests
     }
 
     [Fact]
-    public void TryExtractFromFile_WithTripleBase64StateVscdbAndLeadingKeyMetadata_ShouldExtractTokens()
+    public void TryExtractFromFile_WithTripleBase64StateVscdbAndLeadingKeyMetadata_ShouldExtractTokensAndProtobufExpiry()
     {
         // Simulate 3-layer nested Base64 encoding used by Antigravity IDE state.vscdb:
-        // Layer 3: OAuthTokenInfo protobuf payload containing ya29... and 1//...
-        var layer3Raw = "\n\u001cya29.a0Ad52N3_test_token_123\u0012\u0006Bearer\u001a\u00181//0g_test_refresh_45678";
-        var layer3B64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(layer3Raw));
+        // Layer 3: OAuthTokenInfo protobuf payload containing ya29..., 1//..., and field 4 Timestamp (0x22, len 0x06, 0x08, varint 1795880451)
+        var layer3Prefix = System.Text.Encoding.UTF8.GetBytes(
+            "\n\u001cya29.a0Ad52N3_test_token_123\u0012\u0006Bearer\u001a\u00181//0g_test_refresh_45678");
+        var timestampSuffix = new byte[] { 0x22, 0x06, 0x08, 0x83, 0xEC, 0xAB, 0xD8, 0x06 };
+        var layer3Bytes = layer3Prefix.Concat(timestampSuffix).ToArray();
+        var layer3B64 = Convert.ToBase64String(layer3Bytes);
 
         // Layer 2: Sentinel value containing Layer 3 Base64 string
         var layer2Raw = $"\n\u0080\u0001{layer3B64}";
@@ -138,6 +140,7 @@ public sealed class AgentConnectionConfigTests
             Assert.NotNull(extracted);
             Assert.Equal("ya29.a0Ad52N3_test_token_123", extracted.AccessToken);
             Assert.Equal("1//0g_test_refresh_45678", extracted.RefreshToken);
+            Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1795880451), extracted.ExpiryUtc);
             Assert.Equal("nhtu03@gmail.com", extracted.AccountEmail);
         }
         finally

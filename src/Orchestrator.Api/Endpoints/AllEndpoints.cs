@@ -43,8 +43,8 @@ public sealed class AgentConfigEndpoints : IEndpoint
         string? RefreshToken = null,
         string? OAuthClientId = null,
         string? OAuthClientSecret = null,
-        string? GcpProjectId = "aicode-consumers",
-        string? UserAgentHeader = "antigravity/hub/2.24.0");
+        string? GcpProjectId = null,
+        string? UserAgentHeader = null);
 
     public void MapEndpoint(IEndpointRouteBuilder app)
     {
@@ -67,10 +67,11 @@ public sealed class AgentConfigEndpoints : IEndpoint
         }).WithName("ListAgentConfigs");
 
         group.MapGet("/active", async (
+            string? provider,
             IQueryHandler<GetActiveAgentConfigQuery, AgentConfigResponse?> handler,
             CancellationToken ct) =>
         {
-            var result = await handler.HandleAsync(new GetActiveAgentConfigQuery(), ct);
+            var result = await handler.HandleAsync(new GetActiveAgentConfigQuery(provider), ct);
             return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
         }).WithName("GetActiveAgentConfig");
 
@@ -170,19 +171,21 @@ public sealed class AgentConfigEndpoints : IEndpoint
 
         group.MapGet("/active/usage", async (
             bool? forceRefresh,
+            string? provider,
             IQueryHandler<GetActiveAgentUsageQuery, AgentUsageSummaryDto> handler,
             CancellationToken ct) =>
         {
-            var result = await handler.HandleAsync(new GetActiveAgentUsageQuery(forceRefresh ?? false), ct);
+            var result = await handler.HandleAsync(new GetActiveAgentUsageQuery(forceRefresh ?? false, provider), ct);
             return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
         }).WithName("GetActiveAgentUsage");
 
         group.MapGet("/active/token-usage", async (
             bool? forceRefresh,
+            string? provider,
             IQueryHandler<GetActiveAccountTokenUsageQuery, AgentAccountTokenUsageDto> handler,
             CancellationToken ct) =>
         {
-            var result = await handler.HandleAsync(new GetActiveAccountTokenUsageQuery(forceRefresh ?? false), ct);
+            var result = await handler.HandleAsync(new GetActiveAccountTokenUsageQuery(forceRefresh ?? false, provider), ct);
             return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
         }).WithName("GetActiveAccountTokenUsage");
     }
@@ -201,7 +204,8 @@ public sealed class AgentEndpoints : IEndpoint
         double Temperature = 0.2,
         int MaxTokens = 4096,
         bool IsActive = true,
-        IReadOnlyList<string>? Tools = null);
+        IReadOnlyList<string>? Tools = null,
+        bool ExposeAsTool = false);
 
     public void MapEndpoint(IEndpointRouteBuilder app)
     {
@@ -238,7 +242,8 @@ public sealed class AgentEndpoints : IEndpoint
                 request.SystemPrompt,
                 request.Temperature,
                 request.MaxTokens,
-                request.Tools);
+                request.Tools,
+                request.ExposeAsTool);
 
             var result = await handler.HandleAsync(command, ct);
             return result.IsSuccess
@@ -263,7 +268,8 @@ public sealed class AgentEndpoints : IEndpoint
                 request.Temperature,
                 request.MaxTokens,
                 request.IsActive,
-                request.Tools);
+                request.Tools,
+                request.ExposeAsTool);
 
             var result = await handler.HandleAsync(command, ct);
             return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
@@ -373,6 +379,10 @@ public sealed class ExecutionEndpoints : IEndpoint
 {
     private static readonly JsonSerializerOptions SseJsonOptions = new(JsonSerializerDefaults.Web);
 
+    public sealed record ResolveStepApprovalRequest(
+        bool Approved,
+        string? Comment = null);
+
     public void MapEndpoint(IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/runs").WithTags("Executions");
@@ -394,6 +404,19 @@ public sealed class ExecutionEndpoints : IEndpoint
             var result = await handler.HandleAsync(new GetWorkflowRunByIdQuery(runId), ct);
             return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
         }).WithName("GetWorkflowRunById");
+
+        group.MapPost("/{runId:guid}/steps/{nodeId}/approval", async (
+            Guid runId,
+            string nodeId,
+            ResolveStepApprovalRequest request,
+            ICommandHandler<ResolveStepApprovalCommand, WorkflowRunResponse> handler,
+            CancellationToken ct) =>
+        {
+            var result = await handler.HandleAsync(
+                new ResolveStepApprovalCommand(runId, nodeId, request.Approved, request.Comment),
+                ct);
+            return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
+        }).WithName("ResolveStepApproval");
 
         group.MapGet("/{runId:guid}/stream", async (
             Guid runId,

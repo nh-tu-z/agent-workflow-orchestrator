@@ -11,6 +11,18 @@ public enum AiAgentProviderType
     Codex = 5
 }
 
+public static class AgentProviderCapabilities
+{
+    public static bool IsSupported(AiAgentProviderType provider) =>
+        provider is AiAgentProviderType.Antigravity or AiAgentProviderType.Claude;
+
+    public static string DefaultGcpProjectId(AiAgentProviderType provider) =>
+        provider == AiAgentProviderType.Antigravity ? AgentConnectionConfig.DefaultGcpProjectId : string.Empty;
+
+    public static string DefaultUserAgentHeader(AiAgentProviderType provider) =>
+        provider == AiAgentProviderType.Antigravity ? AgentConnectionConfig.DefaultUserAgentHeader : string.Empty;
+}
+
 public enum CredentialSourceType
 {
     AutoLocalDetect = 1,
@@ -37,12 +49,12 @@ public static class AgentConfigErrors
     public static Error UnsupportedProvider(string provider) =>
         Error.Validation(
             "AgentConfigs.UnsupportedProvider",
-            $"AI Agent provider '{provider}' is not supported yet. Only 'Antigravity' is supported in this release.");
+            $"AI Agent provider '{provider}' is not supported yet. Supported providers: Antigravity, Claude.");
 
     public static readonly Error SingleActiveConfigLimitReached =
         Error.Conflict(
             "AgentConfigs.SingleActiveConfigLimitReached",
-            "Only one AI Agent connection configuration is allowed at the current time. Please update or delete the existing configuration.");
+            "Only one AI Agent connection configuration is allowed per provider. Please update or delete the existing configuration.");
 
     public static readonly Error DisplayNameRequired =
         Error.Validation("AgentConfigs.DisplayNameRequired", "Configuration display name is required.");
@@ -130,7 +142,7 @@ public sealed class AgentConnectionConfig : AggregateRoot<Guid>
             return Result.Failure<AgentConnectionConfig>(AgentConfigErrors.DisplayNameRequired);
         }
 
-        if (providerType != AiAgentProviderType.Antigravity)
+        if (!AgentProviderCapabilities.IsSupported(providerType))
         {
             return Result.Failure<AgentConnectionConfig>(AgentConfigErrors.UnsupportedProvider(providerType.ToString()));
         }
@@ -159,8 +171,8 @@ public sealed class AgentConnectionConfig : AggregateRoot<Guid>
             accessTokenExpiryUtc,
             string.IsNullOrWhiteSpace(oauthClientId) ? null : oauthClientId.Trim(),
             string.IsNullOrWhiteSpace(oauthClientSecret) ? null : oauthClientSecret.Trim(),
-            string.IsNullOrWhiteSpace(gcpProjectId) ? DefaultGcpProjectId : gcpProjectId.Trim(),
-            string.IsNullOrWhiteSpace(userAgentHeader) ? DefaultUserAgentHeader : userAgentHeader.Trim());
+            string.IsNullOrWhiteSpace(gcpProjectId) ? AgentProviderCapabilities.DefaultGcpProjectId(providerType) : gcpProjectId.Trim(),
+            string.IsNullOrWhiteSpace(userAgentHeader) ? AgentProviderCapabilities.DefaultUserAgentHeader(providerType) : userAgentHeader.Trim());
 
         return Result.Success(config);
     }
@@ -182,7 +194,7 @@ public sealed class AgentConnectionConfig : AggregateRoot<Guid>
             return Result.Failure(AgentConfigErrors.DisplayNameRequired);
         }
 
-        if (providerType != AiAgentProviderType.Antigravity)
+        if (!AgentProviderCapabilities.IsSupported(providerType))
         {
             return Result.Failure(AgentConfigErrors.UnsupportedProvider(providerType.ToString()));
         }
@@ -231,8 +243,8 @@ public sealed class AgentConnectionConfig : AggregateRoot<Guid>
             OAuthClientSecret = oauthClientSecret.Trim();
         }
 
-        GcpProjectId = string.IsNullOrWhiteSpace(gcpProjectId) ? DefaultGcpProjectId : gcpProjectId.Trim();
-        UserAgentHeader = string.IsNullOrWhiteSpace(userAgentHeader) ? DefaultUserAgentHeader : userAgentHeader.Trim();
+        GcpProjectId = string.IsNullOrWhiteSpace(gcpProjectId) ? AgentProviderCapabilities.DefaultGcpProjectId(providerType) : gcpProjectId.Trim();
+        UserAgentHeader = string.IsNullOrWhiteSpace(userAgentHeader) ? AgentProviderCapabilities.DefaultUserAgentHeader(providerType) : userAgentHeader.Trim();
 
         if (credentialsChanged)
         {

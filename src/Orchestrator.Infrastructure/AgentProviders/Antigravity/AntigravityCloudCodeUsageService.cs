@@ -28,6 +28,8 @@ public sealed class AntigravityCloudCodeUsageService(
 
     private HttpClient Client => httpClient ?? SharedHttpClient;
 
+    public AiAgentProviderType ProviderType => AiAgentProviderType.Antigravity;
+
     // Cache quota response for 2 minutes on background/overview reads to protect against 429 RESOURCE_EXHAUSTED
     private static readonly TimeSpan QuotaCacheDuration = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan TokenExpirySafetyBuffer = TimeSpan.FromMinutes(5);
@@ -68,12 +70,16 @@ public sealed class AntigravityCloudCodeUsageService(
         var currentAccessToken = creds.AccessToken;
         var currentRefreshToken = creds.RefreshToken;
         var currentExpiryUtc = creds.ExpiryUtc;
-        var effectiveClientId = string.IsNullOrWhiteSpace(creds.ClientId)
-            ? Environment.GetEnvironmentVariable(DefaultOAuthClientIdEnvVar)
-            : creds.ClientId;
-        var effectiveClientSecret = string.IsNullOrWhiteSpace(creds.ClientSecret)
-            ? Environment.GetEnvironmentVariable(DefaultOAuthClientSecretEnvVar)
-            : creds.ClientSecret;
+        var effectiveClientId = !string.IsNullOrWhiteSpace(creds.ClientId)
+            ? creds.ClientId
+            : Environment.GetEnvironmentVariable(DefaultOAuthClientIdEnvVar) is { Length: > 0 } envClientId
+                ? envClientId
+                : string.Empty;
+        var effectiveClientSecret = !string.IsNullOrWhiteSpace(creds.ClientSecret)
+            ? creds.ClientSecret
+            : Environment.GetEnvironmentVariable(DefaultOAuthClientSecretEnvVar) is { Length: > 0 } envClientSecret
+                ? envClientSecret
+                : string.Empty;
 
         // 3. Check if AccessToken is missing or expiring within 5 minutes -> Refresh via oauth2.googleapis.com/token
         var isTokenExpiring = currentExpiryUtc.HasValue &&
@@ -222,22 +228,26 @@ public sealed class AntigravityCloudCodeUsageService(
                         $"No valid Antigravity OAuth tokens (ya29... or 1//...) could be extracted from '{expandedPath}'."));
             }
 
-            return Result.Success(extractedCustom with
-            {
-                ClientId = extractedCustom.ClientId ?? config.OAuthClientId,
-                ClientSecret = extractedCustom.ClientSecret ?? config.OAuthClientSecret
-            });
+            return Result.Success(MergeWithValidCachedToken(
+                extractedCustom with
+                {
+                    ClientId = extractedCustom.ClientId ?? config.OAuthClientId,
+                    ClientSecret = extractedCustom.ClientSecret ?? config.OAuthClientSecret
+                },
+                config));
         }
 
         // AutoLocalDetect
         var extractedAuto = AntigravityLocalTokenExtractor.TryExtractFromLocalSystem();
         if (extractedAuto is not null)
         {
-            return Result.Success(extractedAuto with
-            {
-                ClientId = extractedAuto.ClientId ?? config.OAuthClientId,
-                ClientSecret = extractedAuto.ClientSecret ?? config.OAuthClientSecret
-            });
+            return Result.Success(MergeWithValidCachedToken(
+                extractedAuto with
+                {
+                    ClientId = extractedAuto.ClientId ?? config.OAuthClientId,
+                    ClientSecret = extractedAuto.ClientSecret ?? config.OAuthClientSecret
+                },
+                config));
         }
 
         // Fallback to any previously cached token on the config entity
@@ -257,6 +267,33 @@ public sealed class AntigravityCloudCodeUsageService(
             Error.NotFound(
                 "Antigravity.LocalCredentialsNotFound",
                 $"Could not auto-detect local Antigravity OAuth credentials. Checked paths including: {checkedLocations}. Sign in to Antigravity IDE/CLI or switch to Manual Token mode."));
+    }
+
+    private static ExtractedAntigravityCredentials MergeWithValidCachedToken(
+        ExtractedAntigravityCredentials extracted,
+        AgentConnectionConfig config)
+    {
+        if (string.IsNullOrWhiteSpace(config.AccessToken) || !config.AccessTokenExpiryUtc.HasValue)
+        {
+            return extracted;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var cachedIsStillValid = config.AccessTokenExpiryUtc.Value - TokenExpirySafetyBuffer > now;
+        var extractedIsExpiredOrNewer = !extracted.ExpiryUtc.HasValue ||
+                                        extracted.ExpiryUtc.Value <= now + TokenExpirySafetyBuffer ||
+                                        config.AccessTokenExpiryUtc.Value > extracted.ExpiryUtc.Value;
+
+        if (cachedIsStillValid && extractedIsExpiredOrNewer)
+        {
+            return extracted with
+            {
+                AccessToken = config.AccessToken,
+                ExpiryUtc = config.AccessTokenExpiryUtc
+            };
+        }
+
+        return extracted;
     }
 
     private async Task<Result<(string AccessToken, DateTimeOffset ExpiryUtc)>> RefreshAccessTokenAsync(

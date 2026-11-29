@@ -3,6 +3,7 @@ using Orchestrator.Application.Common.Interfaces;
 using Orchestrator.Application.Common.Messaging;
 using Orchestrator.Domain.Agents;
 using Orchestrator.Domain.Common;
+using Orchestrator.Domain.Tools;
 
 namespace Orchestrator.Application.Features.Agents;
 
@@ -17,6 +18,8 @@ public sealed record AgentResponse(
     double Temperature,
     int MaxTokens,
     bool IsActive,
+    bool ExposeAsTool,
+    string? ExposedToolUniqueName,
     IReadOnlyList<string> Tools,
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset? UpdatedAtUtc)
@@ -33,6 +36,8 @@ public sealed record AgentResponse(
             agent.Temperature,
             agent.MaxTokens,
             agent.IsActive,
+            agent.ExposeAsTool,
+            agent.ExposeAsTool ? $"agent.{RegisteredTool.NormalizeUniqueName(agent.Name)}" : null,
             agent.Tools,
             agent.CreatedAtUtc,
             agent.UpdatedAtUtc);
@@ -84,7 +89,8 @@ public sealed record CreateAgentCommand(
     string SystemPrompt,
     double Temperature,
     int MaxTokens,
-    IReadOnlyList<string>? Tools) : ICommand<AgentResponse>;
+    IReadOnlyList<string>? Tools,
+    bool ExposeAsTool = false) : ICommand<AgentResponse>;
 
 public sealed class CreateAgentValidator : AbstractValidator<CreateAgentCommand>
 {
@@ -102,6 +108,7 @@ public sealed class CreateAgentValidator : AbstractValidator<CreateAgentCommand>
 
 public sealed class CreateAgentHandler(
     IAgentRepository repository,
+    IToolRegistryRepository toolRepository,
     IValidator<CreateAgentCommand> validator)
     : ICommandHandler<CreateAgentCommand, AgentResponse>
 {
@@ -131,7 +138,8 @@ public sealed class CreateAgentHandler(
             command.SystemPrompt,
             command.Temperature,
             command.MaxTokens,
-            command.Tools);
+            command.Tools,
+            command.ExposeAsTool);
 
         if (agentResult.IsFailure)
         {
@@ -139,7 +147,42 @@ public sealed class CreateAgentHandler(
         }
 
         await repository.AddAsync(agentResult.Value, cancellationToken);
+        await SyncAgentAsToolRegistrationAsync(agentResult.Value, toolRepository, cancellationToken);
+
         return Result.Success(AgentResponse.FromDomain(agentResult.Value));
+    }
+
+    internal static async Task SyncAgentAsToolRegistrationAsync(
+        Agent agent,
+        IToolRegistryRepository toolRepository,
+        CancellationToken cancellationToken)
+    {
+        await toolRepository.DeleteByTargetAgentIdAsync(agent.Id, cancellationToken);
+        if (!agent.ExposeAsTool)
+        {
+            return;
+        }
+
+        var uniqueName = $"agent.{RegisteredTool.NormalizeUniqueName(agent.Name)}";
+        var schema = """{"type":"object","properties":{"objective":{"type":"string","description":"Task or question delegated to this specialist agent"},"context":{"type":"string","description":"Optional upstream context artifact"}},"required":["objective"]}""";
+
+        var toolResult = RegisteredTool.Create(
+            uniqueName: uniqueName,
+            displayName: $"Agent: {agent.Name}",
+            description: $"[Agent-as-a-Tool | {agent.Role} ({agent.ModelProvider}/{agent.ModelId})] {agent.Description}",
+            sourceType: ToolSourceType.AgentAsTool,
+            category: ToolCategory.AgentAsTool,
+            riskLevel: ToolRiskLevel.Low,
+            requiresApproval: false,
+            maxOutputTokens: ToolOutputPolicy.DefaultMaxOutputTokens,
+            inputJsonSchema: schema,
+            isEnabled: agent.IsActive,
+            targetAgentId: agent.Id);
+
+        if (toolResult.IsSuccess)
+        {
+            await toolRepository.UpsertBatchAsync([toolResult.Value], cancellationToken);
+        }
     }
 }
 
@@ -155,9 +198,12 @@ public sealed record UpdateAgentCommand(
     double Temperature,
     int MaxTokens,
     bool IsActive,
-    IReadOnlyList<string>? Tools) : ICommand<AgentResponse>;
+    IReadOnlyList<string>? Tools,
+    bool ExposeAsTool = false) : ICommand<AgentResponse>;
 
-public sealed class UpdateAgentHandler(IAgentRepository repository)
+public sealed class UpdateAgentHandler(
+    IAgentRepository repository,
+    IToolRegistryRepository toolRepository)
     : ICommandHandler<UpdateAgentCommand, AgentResponse>
 {
     public async Task<Result<AgentResponse>> HandleAsync(
@@ -185,7 +231,8 @@ public sealed class UpdateAgentHandler(IAgentRepository repository)
             command.Temperature,
             command.MaxTokens,
             command.IsActive,
-            command.Tools);
+            command.Tools,
+            command.ExposeAsTool);
 
         if (updateResult.IsFailure)
         {
@@ -193,6 +240,8 @@ public sealed class UpdateAgentHandler(IAgentRepository repository)
         }
 
         await repository.UpdateAsync(agent, cancellationToken);
+        await CreateAgentHandler.SyncAgentAsToolRegistrationAsync(agent, toolRepository, cancellationToken);
+
         return Result.Success(AgentResponse.FromDomain(agent));
     }
 }
@@ -200,7 +249,9 @@ public sealed class UpdateAgentHandler(IAgentRepository repository)
 // 5. Delete Agent Slice
 public sealed record DeleteAgentCommand(Guid Id) : ICommand;
 
-public sealed class DeleteAgentHandler(IAgentRepository repository)
+public sealed class DeleteAgentHandler(
+    IAgentRepository repository,
+    IToolRegistryRepository toolRepository)
     : ICommandHandler<DeleteAgentCommand>
 {
     public async Task<Result> HandleAsync(
@@ -213,6 +264,7 @@ public sealed class DeleteAgentHandler(IAgentRepository repository)
             return Result.Failure(AgentErrors.NotFound(command.Id));
         }
 
+        await toolRepository.DeleteByTargetAgentIdAsync(agent.Id, cancellationToken);
         await repository.DeleteAsync(agent, cancellationToken);
         return Result.Success();
     }

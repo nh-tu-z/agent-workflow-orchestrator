@@ -8,7 +8,8 @@ public enum ExecutionStatus
     Running = 1,
     Succeeded = 2,
     Failed = 3,
-    Cancelled = 4
+    Cancelled = 4,
+    WaitingForApproval = 5
 }
 
 public sealed record NodeExecutionStep(
@@ -22,12 +23,23 @@ public sealed record NodeExecutionStep(
     int CompletionTokens,
     long DurationMs,
     DateTimeOffset StartedAtUtc,
-    DateTimeOffset? CompletedAtUtc);
+    DateTimeOffset? CompletedAtUtc,
+    string? ToolName = null,
+    string? ToolCategory = null,
+    string? ToolRiskLevel = null,
+    int? OriginalOutputTokens = null,
+    bool IsOutputTruncated = false,
+    string? PaginationCursor = null,
+    string? ApprovedBy = null,
+    DateTimeOffset? ApprovedAtUtc = null);
 
 public static class ExecutionErrors
 {
     public static Error NotFound(Guid runId) =>
         Error.NotFound("Executions.NotFound", $"Workflow run with ID '{runId}' was not found.");
+
+    public static Error ApprovalNotPending(Guid runId, string nodeId) =>
+        Error.Validation("Executions.ApprovalNotPending", $"Workflow run '{runId}' has no pending approval for node '{nodeId}'.");
 }
 
 public sealed class WorkflowRun : AggregateRoot<Guid>
@@ -80,7 +92,13 @@ public sealed class WorkflowRun : AggregateRoot<Guid>
     public void MarkRunning()
     {
         Status = ExecutionStatus.Running;
-        StartedAtUtc = DateTimeOffset.UtcNow;
+        StartedAtUtc ??= DateTimeOffset.UtcNow;
+        Touch();
+    }
+
+    public void MarkWaitingForApproval()
+    {
+        Status = ExecutionStatus.WaitingForApproval;
         Touch();
     }
 
