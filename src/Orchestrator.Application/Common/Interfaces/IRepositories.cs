@@ -1,8 +1,19 @@
+using Orchestrator.Domain.AgentConfigs;
 using Orchestrator.Domain.Agents;
 using Orchestrator.Domain.Executions;
 using Orchestrator.Domain.Workflows;
 
 namespace Orchestrator.Application.Common.Interfaces;
+
+public interface IAgentConfigRepository
+{
+    Task<IReadOnlyList<AgentConnectionConfig>> ListAsync(CancellationToken cancellationToken = default);
+    Task<AgentConnectionConfig?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<AgentConnectionConfig?> GetActiveAsync(CancellationToken cancellationToken = default);
+    Task AddAsync(AgentConnectionConfig config, CancellationToken cancellationToken = default);
+    Task UpdateAsync(AgentConnectionConfig config, CancellationToken cancellationToken = default);
+    Task DeleteAsync(AgentConnectionConfig config, CancellationToken cancellationToken = default);
+}
 
 public interface IAgentRepository
 {

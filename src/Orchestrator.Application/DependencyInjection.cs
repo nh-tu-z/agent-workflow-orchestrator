@@ -1,6 +1,8 @@
 using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
+using Orchestrator.Application.Common.Interfaces;
 using Orchestrator.Application.Common.Messaging;
+using Orchestrator.Application.Features.AgentConfigs;
 using Orchestrator.Application.Features.Agents;
 using Orchestrator.Application.Features.Executions;
 using Orchestrator.Application.Features.Workflows;
@@ -12,6 +14,18 @@ public static class DependencyInjection
     public static IServiceCollection AddApplication(this IServiceCollection services)
     {
         services.AddValidatorsFromAssembly(typeof(DependencyInjection).Assembly);
+
+        // Agent Connection Config & Usage Limit Slice Handlers
+        services.AddScoped<IQueryHandler<GetSupportedAgentProvidersQuery, IReadOnlyList<AgentProviderMetadataDto>>, GetSupportedAgentProvidersHandler>();
+        services.AddScoped<IQueryHandler<ListAgentConfigsQuery, IReadOnlyList<AgentConfigResponse>>, ListAgentConfigsHandler>();
+        services.AddScoped<IQueryHandler<GetActiveAgentConfigQuery, AgentConfigResponse?>, GetActiveAgentConfigHandler>();
+        services.AddScoped<IQueryHandler<GetAgentConfigByIdQuery, AgentConfigResponse>, GetAgentConfigByIdHandler>();
+        services.AddScoped<ICommandHandler<CreateAgentConfigCommand, AgentConfigResponse>, CreateAgentConfigHandler>();
+        services.AddScoped<ICommandHandler<UpdateAgentConfigCommand, AgentConfigResponse>, UpdateAgentConfigHandler>();
+        services.AddScoped<ICommandHandler<DeleteAgentConfigCommand>, DeleteAgentConfigHandler>();
+        services.AddScoped<ICommandHandler<TestSavedAgentConnectionCommand, AgentConnectionTestResultDto>, TestSavedAgentConnectionHandler>();
+        services.AddScoped<ICommandHandler<TestPreviewAgentConnectionCommand, AgentConnectionTestResultDto>, TestPreviewAgentConnectionHandler>();
+        services.AddScoped<IQueryHandler<GetActiveAgentUsageQuery, AgentUsageSummaryDto>, GetActiveAgentUsageHandler>();
 
         // Agent Slice Handlers
         services.AddScoped<IQueryHandler<ListAgentsQuery, IReadOnlyList<AgentResponse>>, ListAgentsHandler>();

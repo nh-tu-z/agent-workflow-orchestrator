@@ -2,6 +2,7 @@ using System.Text.Json;
 using Orchestrator.Api.Extensions;
 using Orchestrator.Application.Common.Interfaces;
 using Orchestrator.Application.Common.Messaging;
+using Orchestrator.Application.Features.AgentConfigs;
 using Orchestrator.Application.Features.Agents;
 using Orchestrator.Application.Features.Executions;
 using Orchestrator.Application.Features.Workflows;
@@ -22,10 +23,159 @@ public sealed class SystemEndpoints : IEndpoint
                 AuthMode = "Phase 001 - Anonymous Seam Active",
                 CurrentUser = userContext.UserName,
                 SupportedProviders = new[] { "OpenAI", "Anthropic", "Google", "Ollama" },
+                SupportedAiAgentAccounts = new[] { "Antigravity" },
                 TimestampUtc = DateTimeOffset.UtcNow
             }))
             .WithTags("System")
             .WithName("GetSystemInfo");
+    }
+}
+
+// 1b. AI Agent Account Connection Config & Usage Limit REPR Endpoints
+public sealed class AgentConfigEndpoints : IEndpoint
+{
+    public sealed record UpsertAgentConfigRequest(
+        string DisplayName,
+        string ProviderType = "Antigravity",
+        string CredentialSource = "AutoLocalDetect",
+        string? LocalCredentialPath = null,
+        string? AccessToken = null,
+        string? RefreshToken = null,
+        string? OAuthClientId = null,
+        string? OAuthClientSecret = null,
+        string? GcpProjectId = "aicode-consumers",
+        string? UserAgentHeader = "antigravity/hub/2.24.0");
+
+    public void MapEndpoint(IEndpointRouteBuilder app)
+    {
+        var group = app.MapGroup("/agent-configs").WithTags("AgentConfigs");
+
+        group.MapGet("/providers", async (
+            IQueryHandler<GetSupportedAgentProvidersQuery, IReadOnlyList<AgentProviderMetadataDto>> handler,
+            CancellationToken ct) =>
+        {
+            var result = await handler.HandleAsync(new GetSupportedAgentProvidersQuery(), ct);
+            return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
+        }).WithName("GetSupportedAgentProviders");
+
+        group.MapGet("/", async (
+            IQueryHandler<ListAgentConfigsQuery, IReadOnlyList<AgentConfigResponse>> handler,
+            CancellationToken ct) =>
+        {
+            var result = await handler.HandleAsync(new ListAgentConfigsQuery(), ct);
+            return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
+        }).WithName("ListAgentConfigs");
+
+        group.MapGet("/active", async (
+            IQueryHandler<GetActiveAgentConfigQuery, AgentConfigResponse?> handler,
+            CancellationToken ct) =>
+        {
+            var result = await handler.HandleAsync(new GetActiveAgentConfigQuery(), ct);
+            return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
+        }).WithName("GetActiveAgentConfig");
+
+        group.MapGet("/{id:guid}", async (
+            Guid id,
+            IQueryHandler<GetAgentConfigByIdQuery, AgentConfigResponse> handler,
+            CancellationToken ct) =>
+        {
+            var result = await handler.HandleAsync(new GetAgentConfigByIdQuery(id), ct);
+            return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
+        }).WithName("GetAgentConfigById");
+
+        group.MapPost("/", async (
+            UpsertAgentConfigRequest request,
+            ICommandHandler<CreateAgentConfigCommand, AgentConfigResponse> handler,
+            CancellationToken ct) =>
+        {
+            var command = new CreateAgentConfigCommand(
+                request.DisplayName,
+                request.ProviderType,
+                request.CredentialSource,
+                request.LocalCredentialPath,
+                request.AccessToken,
+                request.RefreshToken,
+                request.OAuthClientId,
+                request.OAuthClientSecret,
+                request.GcpProjectId,
+                request.UserAgentHeader);
+
+            var result = await handler.HandleAsync(command, ct);
+            return result.IsSuccess
+                ? Results.Created($"/api/v1/agent-configs/{result.Value.Id}", result.Value)
+                : result.ToProblemDetails();
+        }).WithName("CreateAgentConfig");
+
+        group.MapPut("/{id:guid}", async (
+            Guid id,
+            UpsertAgentConfigRequest request,
+            ICommandHandler<UpdateAgentConfigCommand, AgentConfigResponse> handler,
+            CancellationToken ct) =>
+        {
+            var command = new UpdateAgentConfigCommand(
+                id,
+                request.DisplayName,
+                request.ProviderType,
+                request.CredentialSource,
+                request.LocalCredentialPath,
+                request.AccessToken,
+                request.RefreshToken,
+                request.OAuthClientId,
+                request.OAuthClientSecret,
+                request.GcpProjectId,
+                request.UserAgentHeader);
+
+            var result = await handler.HandleAsync(command, ct);
+            return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
+        }).WithName("UpdateAgentConfig");
+
+        group.MapDelete("/{id:guid}", async (
+            Guid id,
+            ICommandHandler<DeleteAgentConfigCommand> handler,
+            CancellationToken ct) =>
+        {
+            var result = await handler.HandleAsync(new DeleteAgentConfigCommand(id), ct);
+            return result.IsSuccess ? Results.NoContent() : result.ToProblemDetails();
+        }).WithName("DeleteAgentConfig");
+
+        group.MapPost("/{id:guid}/test", async (
+            Guid id,
+            ICommandHandler<TestSavedAgentConnectionCommand, AgentConnectionTestResultDto> handler,
+            CancellationToken ct) =>
+        {
+            var result = await handler.HandleAsync(new TestSavedAgentConnectionCommand(id), ct);
+            return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
+        }).WithName("TestSavedAgentConnection");
+
+        group.MapPost("/test-preview", async (
+            UpsertAgentConfigRequest request,
+            ICommandHandler<TestPreviewAgentConnectionCommand, AgentConnectionTestResultDto> handler,
+            CancellationToken ct) =>
+        {
+            var command = new TestPreviewAgentConnectionCommand(
+                request.DisplayName,
+                request.ProviderType,
+                request.CredentialSource,
+                request.LocalCredentialPath,
+                request.AccessToken,
+                request.RefreshToken,
+                request.OAuthClientId,
+                request.OAuthClientSecret,
+                request.GcpProjectId,
+                request.UserAgentHeader);
+
+            var result = await handler.HandleAsync(command, ct);
+            return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
+        }).WithName("TestPreviewAgentConnection");
+
+        group.MapGet("/active/usage", async (
+            bool? forceRefresh,
+            IQueryHandler<GetActiveAgentUsageQuery, AgentUsageSummaryDto> handler,
+            CancellationToken ct) =>
+        {
+            var result = await handler.HandleAsync(new GetActiveAgentUsageQuery(forceRefresh ?? false), ct);
+            return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
+        }).WithName("GetActiveAgentUsage");
     }
 }
 

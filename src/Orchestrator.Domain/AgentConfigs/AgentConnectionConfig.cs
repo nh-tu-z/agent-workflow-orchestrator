@@ -1,0 +1,293 @@
+using Orchestrator.Domain.Common;
+
+namespace Orchestrator.Domain.AgentConfigs;
+
+public enum AiAgentProviderType
+{
+    Antigravity = 1,
+    Claude = 2,
+    Cursor = 3,
+    GitHubCopilot = 4,
+    Codex = 5
+}
+
+public enum CredentialSourceType
+{
+    AutoLocalDetect = 1,
+    CustomLocalFile = 2,
+    ManualToken = 3
+}
+
+public enum AgentConnectionStatus
+{
+    Untested = 0,
+    Connected = 1,
+    Failed = 2,
+    TokenExpired = 3
+}
+
+public static class AgentConfigErrors
+{
+    public static Error NotFound(Guid id) =>
+        Error.NotFound("AgentConfigs.NotFound", $"AI Agent connection configuration with ID '{id}' was not found.");
+
+    public static readonly Error ActiveConfigNotFound =
+        Error.NotFound("AgentConfigs.ActiveNotFound", "No active AI Agent connection configuration exists yet.");
+
+    public static Error UnsupportedProvider(string provider) =>
+        Error.Validation(
+            "AgentConfigs.UnsupportedProvider",
+            $"AI Agent provider '{provider}' is not supported yet. Only 'Antigravity' is supported in this release.");
+
+    public static readonly Error SingleActiveConfigLimitReached =
+        Error.Conflict(
+            "AgentConfigs.SingleActiveConfigLimitReached",
+            "Only one AI Agent connection configuration is allowed at the current time. Please update or delete the existing configuration.");
+
+    public static readonly Error DisplayNameRequired =
+        Error.Validation("AgentConfigs.DisplayNameRequired", "Configuration display name is required.");
+
+    public static readonly Error CustomPathRequired =
+        Error.Validation(
+            "AgentConfigs.CustomPathRequired",
+            "A local credential file path is required when CredentialSource is set to CustomLocalFile.");
+
+    public static readonly Error ManualTokenRequired =
+        Error.Validation(
+            "AgentConfigs.ManualTokenRequired",
+            "An AccessToken or RefreshToken is required when CredentialSource is set to ManualToken.");
+}
+
+public sealed class AgentConnectionConfig : AggregateRoot<Guid>
+{
+    public const string DefaultGcpProjectId = "aicode-consumers";
+    public const string DefaultUserAgentHeader = "antigravity/hub/2.24.0";
+
+    private AgentConnectionConfig()
+    {
+    }
+
+    private AgentConnectionConfig(
+        Guid id,
+        string displayName,
+        AiAgentProviderType providerType,
+        CredentialSourceType credentialSource,
+        string? localCredentialPath,
+        string? accessToken,
+        string? refreshToken,
+        DateTimeOffset? accessTokenExpiryUtc,
+        string? oauthClientId,
+        string? oauthClientSecret,
+        string gcpProjectId,
+        string userAgentHeader) : base(id)
+    {
+        DisplayName = displayName;
+        ProviderType = providerType;
+        CredentialSource = credentialSource;
+        LocalCredentialPath = localCredentialPath;
+        AccessToken = accessToken;
+        RefreshToken = refreshToken;
+        AccessTokenExpiryUtc = accessTokenExpiryUtc;
+        OAuthClientId = oauthClientId;
+        OAuthClientSecret = oauthClientSecret;
+        GcpProjectId = gcpProjectId;
+        UserAgentHeader = userAgentHeader;
+        ConnectionStatus = AgentConnectionStatus.Untested;
+        IsActive = true;
+    }
+
+    public string DisplayName { get; private set; } = string.Empty;
+    public AiAgentProviderType ProviderType { get; private set; } = AiAgentProviderType.Antigravity;
+    public CredentialSourceType CredentialSource { get; private set; } = CredentialSourceType.AutoLocalDetect;
+    public string? LocalCredentialPath { get; private set; }
+    public string? AccessToken { get; private set; }
+    public string? RefreshToken { get; private set; }
+    public DateTimeOffset? AccessTokenExpiryUtc { get; private set; }
+    public string? OAuthClientId { get; private set; }
+    public string? OAuthClientSecret { get; private set; }
+    public string GcpProjectId { get; private set; } = DefaultGcpProjectId;
+    public string UserAgentHeader { get; private set; } = DefaultUserAgentHeader;
+    public AgentConnectionStatus ConnectionStatus { get; private set; } = AgentConnectionStatus.Untested;
+    public DateTimeOffset? LastTestedAtUtc { get; private set; }
+    public string? LastErrorMessage { get; private set; }
+    public bool IsActive { get; private set; } = true;
+
+    public static Result<AgentConnectionConfig> Create(
+        string displayName,
+        AiAgentProviderType providerType,
+        CredentialSourceType credentialSource,
+        string? localCredentialPath = null,
+        string? accessToken = null,
+        string? refreshToken = null,
+        DateTimeOffset? accessTokenExpiryUtc = null,
+        string? oauthClientId = null,
+        string? oauthClientSecret = null,
+        string? gcpProjectId = null,
+        string? userAgentHeader = null)
+    {
+        if (string.IsNullOrWhiteSpace(displayName))
+        {
+            return Result.Failure<AgentConnectionConfig>(AgentConfigErrors.DisplayNameRequired);
+        }
+
+        if (providerType != AiAgentProviderType.Antigravity)
+        {
+            return Result.Failure<AgentConnectionConfig>(AgentConfigErrors.UnsupportedProvider(providerType.ToString()));
+        }
+
+        if (credentialSource == CredentialSourceType.CustomLocalFile &&
+            string.IsNullOrWhiteSpace(localCredentialPath))
+        {
+            return Result.Failure<AgentConnectionConfig>(AgentConfigErrors.CustomPathRequired);
+        }
+
+        if (credentialSource == CredentialSourceType.ManualToken &&
+            string.IsNullOrWhiteSpace(accessToken) &&
+            string.IsNullOrWhiteSpace(refreshToken))
+        {
+            return Result.Failure<AgentConnectionConfig>(AgentConfigErrors.ManualTokenRequired);
+        }
+
+        var config = new AgentConnectionConfig(
+            Guid.NewGuid(),
+            displayName.Trim(),
+            providerType,
+            credentialSource,
+            string.IsNullOrWhiteSpace(localCredentialPath) ? null : localCredentialPath.Trim(),
+            string.IsNullOrWhiteSpace(accessToken) ? null : accessToken.Trim(),
+            string.IsNullOrWhiteSpace(refreshToken) ? null : refreshToken.Trim(),
+            accessTokenExpiryUtc,
+            string.IsNullOrWhiteSpace(oauthClientId) ? null : oauthClientId.Trim(),
+            string.IsNullOrWhiteSpace(oauthClientSecret) ? null : oauthClientSecret.Trim(),
+            string.IsNullOrWhiteSpace(gcpProjectId) ? DefaultGcpProjectId : gcpProjectId.Trim(),
+            string.IsNullOrWhiteSpace(userAgentHeader) ? DefaultUserAgentHeader : userAgentHeader.Trim());
+
+        return Result.Success(config);
+    }
+
+    public Result UpdateDetails(
+        string displayName,
+        AiAgentProviderType providerType,
+        CredentialSourceType credentialSource,
+        string? localCredentialPath,
+        string? accessToken,
+        string? refreshToken,
+        string? oauthClientId,
+        string? oauthClientSecret,
+        string? gcpProjectId,
+        string? userAgentHeader)
+    {
+        if (string.IsNullOrWhiteSpace(displayName))
+        {
+            return Result.Failure(AgentConfigErrors.DisplayNameRequired);
+        }
+
+        if (providerType != AiAgentProviderType.Antigravity)
+        {
+            return Result.Failure(AgentConfigErrors.UnsupportedProvider(providerType.ToString()));
+        }
+
+        var effectiveAccessToken = !string.IsNullOrWhiteSpace(accessToken)
+            ? accessToken.Trim()
+            : AccessToken;
+
+        var effectiveRefreshToken = !string.IsNullOrWhiteSpace(refreshToken)
+            ? refreshToken.Trim()
+            : RefreshToken;
+
+        if (credentialSource == CredentialSourceType.CustomLocalFile &&
+            string.IsNullOrWhiteSpace(localCredentialPath))
+        {
+            return Result.Failure(AgentConfigErrors.CustomPathRequired);
+        }
+
+        if (credentialSource == CredentialSourceType.ManualToken &&
+            string.IsNullOrWhiteSpace(effectiveAccessToken) &&
+            string.IsNullOrWhiteSpace(effectiveRefreshToken))
+        {
+            return Result.Failure(AgentConfigErrors.ManualTokenRequired);
+        }
+
+        var credentialsChanged =
+            CredentialSource != credentialSource ||
+            !string.Equals(LocalCredentialPath, localCredentialPath?.Trim(), StringComparison.Ordinal) ||
+            (!string.IsNullOrWhiteSpace(accessToken) && !string.Equals(AccessToken, accessToken.Trim(), StringComparison.Ordinal)) ||
+            (!string.IsNullOrWhiteSpace(refreshToken) && !string.Equals(RefreshToken, refreshToken.Trim(), StringComparison.Ordinal));
+
+        DisplayName = displayName.Trim();
+        ProviderType = providerType;
+        CredentialSource = credentialSource;
+        LocalCredentialPath = string.IsNullOrWhiteSpace(localCredentialPath) ? null : localCredentialPath.Trim();
+        AccessToken = effectiveAccessToken;
+        RefreshToken = effectiveRefreshToken;
+
+        if (!string.IsNullOrWhiteSpace(oauthClientId))
+        {
+            OAuthClientId = oauthClientId.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(oauthClientSecret))
+        {
+            OAuthClientSecret = oauthClientSecret.Trim();
+        }
+
+        GcpProjectId = string.IsNullOrWhiteSpace(gcpProjectId) ? DefaultGcpProjectId : gcpProjectId.Trim();
+        UserAgentHeader = string.IsNullOrWhiteSpace(userAgentHeader) ? DefaultUserAgentHeader : userAgentHeader.Trim();
+
+        if (credentialsChanged)
+        {
+            ConnectionStatus = AgentConnectionStatus.Untested;
+            LastErrorMessage = null;
+        }
+
+        Touch();
+        return Result.Success();
+    }
+
+    public void MarkConnectionTested(
+        bool isSuccess,
+        string? errorMessage = null,
+        string? cachedAccessToken = null,
+        string? cachedRefreshToken = null,
+        DateTimeOffset? accessTokenExpiryUtc = null)
+    {
+        ConnectionStatus = isSuccess
+            ? AgentConnectionStatus.Connected
+            : AgentConnectionStatus.Failed;
+        LastTestedAtUtc = DateTimeOffset.UtcNow;
+        LastErrorMessage = isSuccess ? null : errorMessage;
+
+        if (!string.IsNullOrWhiteSpace(cachedAccessToken))
+        {
+            AccessToken = cachedAccessToken.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(cachedRefreshToken))
+        {
+            RefreshToken = cachedRefreshToken.Trim();
+        }
+
+        if (accessTokenExpiryUtc.HasValue)
+        {
+            AccessTokenExpiryUtc = accessTokenExpiryUtc;
+        }
+
+        Touch();
+    }
+
+    public static string? MaskSecret(string? secret)
+    {
+        if (string.IsNullOrWhiteSpace(secret))
+        {
+            return null;
+        }
+
+        var trimmed = secret.Trim();
+        if (trimmed.Length <= 10)
+        {
+            return "****";
+        }
+
+        return $"{trimmed[..8]}...{trimmed[^4..]}";
+    }
+}

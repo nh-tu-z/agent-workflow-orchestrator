@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Orchestrator.Application.Common.Interfaces;
+using Orchestrator.Domain.AgentConfigs;
 using Orchestrator.Domain.Agents;
 using Orchestrator.Domain.Executions;
 using Orchestrator.Domain.Workflows;
@@ -8,6 +9,7 @@ namespace Orchestrator.Infrastructure.Persistence;
 
 public sealed class InMemoryDataStore
 {
+    public ConcurrentDictionary<Guid, AgentConnectionConfig> AgentConfigs { get; } = new();
     public ConcurrentDictionary<Guid, Agent> Agents { get; } = new();
     public ConcurrentDictionary<Guid, Workflow> Workflows { get; } = new();
     public ConcurrentDictionary<Guid, WorkflowRun> Runs { get; } = new();
@@ -83,6 +85,49 @@ public sealed class InMemoryDataStore
             edges: edges).Value;
 
         Workflows[starterWorkflow.Id] = starterWorkflow;
+    }
+}
+
+public sealed class InMemoryAgentConfigRepository(InMemoryDataStore store) : IAgentConfigRepository
+{
+    public Task<IReadOnlyList<AgentConnectionConfig>> ListAsync(CancellationToken cancellationToken = default)
+    {
+        IReadOnlyList<AgentConnectionConfig> list = store.AgentConfigs.Values
+            .OrderByDescending(c => c.CreatedAtUtc)
+            .ToList();
+        return Task.FromResult(list);
+    }
+
+    public Task<AgentConnectionConfig?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        store.AgentConfigs.TryGetValue(id, out var config);
+        return Task.FromResult(config);
+    }
+
+    public Task<AgentConnectionConfig?> GetActiveAsync(CancellationToken cancellationToken = default)
+    {
+        var active = store.AgentConfigs.Values
+            .OrderByDescending(c => c.UpdatedAtUtc ?? c.CreatedAtUtc)
+            .FirstOrDefault(c => c.IsActive);
+        return Task.FromResult(active);
+    }
+
+    public Task AddAsync(AgentConnectionConfig config, CancellationToken cancellationToken = default)
+    {
+        store.AgentConfigs[config.Id] = config;
+        return Task.CompletedTask;
+    }
+
+    public Task UpdateAsync(AgentConnectionConfig config, CancellationToken cancellationToken = default)
+    {
+        store.AgentConfigs[config.Id] = config;
+        return Task.CompletedTask;
+    }
+
+    public Task DeleteAsync(AgentConnectionConfig config, CancellationToken cancellationToken = default)
+    {
+        store.AgentConfigs.TryRemove(config.Id, out _);
+        return Task.CompletedTask;
     }
 }
 
