@@ -498,6 +498,10 @@ public sealed class GetActiveAgentUsageHandler(
             ? (int)Math.Round(models.Average(m => m.RemainingPercentage))
             : 0;
 
+        var tokenUsage = usageProviderService.AggregateAccountTokenUsage(
+            accountEmail: testData.AccountEmail,
+            forceRefresh: query.ForceRefresh);
+
         var summary = new AgentUsageSummaryDto(
             activeConfig.Id,
             activeConfig.DisplayName,
@@ -509,8 +513,39 @@ public sealed class GetActiveAgentUsageHandler(
             availableModels,
             exhaustedModels,
             avgRemaining,
-            models);
+            models,
+            AccountEmail: tokenUsage.AccountEmail ?? testData.AccountEmail,
+            TokenUsage: tokenUsage);
 
         return Result.Success(summary);
+    }
+}
+
+// 11. Get Active Account Token Usage Aggregation Slice (Token In, Cached Token, Token Out across all local Brain sessions)
+public sealed record GetActiveAccountTokenUsageQuery(bool ForceRefresh = false) : IQuery<AgentAccountTokenUsageDto>;
+
+public sealed class GetActiveAccountTokenUsageHandler(
+    IAgentConfigRepository repository,
+    IAgentUsageProviderService usageProviderService)
+    : IQueryHandler<GetActiveAccountTokenUsageQuery, AgentAccountTokenUsageDto>
+{
+    public async Task<Result<AgentAccountTokenUsageDto>> HandleAsync(
+        GetActiveAccountTokenUsageQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        var activeConfig = await repository.GetActiveAsync(cancellationToken);
+        string? preferredEmail = null;
+
+        // If the user gave the config display name an email address, use it as a fallback hint
+        if (activeConfig is not null && activeConfig.DisplayName.Contains('@', StringComparison.Ordinal))
+        {
+            preferredEmail = activeConfig.DisplayName;
+        }
+
+        var usage = usageProviderService.AggregateAccountTokenUsage(
+            accountEmail: preferredEmail,
+            forceRefresh: query.ForceRefresh);
+
+        return Result.Success(usage);
     }
 }

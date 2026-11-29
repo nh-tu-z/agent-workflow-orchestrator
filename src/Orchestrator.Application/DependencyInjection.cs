@@ -26,6 +26,7 @@ public static class DependencyInjection
         services.AddScoped<ICommandHandler<TestSavedAgentConnectionCommand, AgentConnectionTestResultDto>, TestSavedAgentConnectionHandler>();
         services.AddScoped<ICommandHandler<TestPreviewAgentConnectionCommand, AgentConnectionTestResultDto>, TestPreviewAgentConnectionHandler>();
         services.AddScoped<IQueryHandler<GetActiveAgentUsageQuery, AgentUsageSummaryDto>, GetActiveAgentUsageHandler>();
+        services.AddScoped<IQueryHandler<GetActiveAccountTokenUsageQuery, AgentAccountTokenUsageDto>, GetActiveAccountTokenUsageHandler>();
 
         // Agent Slice Handlers
         services.AddScoped<IQueryHandler<ListAgentsQuery, IReadOnlyList<AgentResponse>>, ListAgentsHandler>();

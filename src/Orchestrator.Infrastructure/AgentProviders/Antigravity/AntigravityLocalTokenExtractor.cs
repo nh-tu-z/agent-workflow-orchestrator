@@ -10,7 +10,8 @@ public sealed record ExtractedAntigravityCredentials(
     DateTimeOffset? ExpiryUtc,
     string? ClientId,
     string? ClientSecret,
-    string DetectedSourceLocation);
+    string DetectedSourceLocation,
+    string? AccountEmail = null);
 
 public static partial class AntigravityLocalTokenExtractor
 {
@@ -21,6 +22,14 @@ public static partial class AntigravityLocalTokenExtractor
     // Matches Google OAuth2 long-lived refresh token (1//...)
     [GeneratedRegex(@"1//[A-Za-z0-9\-_\.]+", RegexOptions.Compiled)]
     private static partial Regex RefreshTokenRegex();
+
+    // Matches agy.onboarding.lastLoginUsername in Antigravity state.vscdb
+    [GeneratedRegex(@"agy\.onboarding\.lastLoginUsername""\s*:\s*\\?""([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})\\?""", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    private static partial Regex LastLoginUsernameRegex();
+
+    // Matches standard email addresses inside credential payloads
+    [GeneratedRegex(@"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", RegexOptions.Compiled)]
+    private static partial Regex EmailAddressRegex();
 
     public static IReadOnlyList<string> GetCandidateCredentialPaths(string? customPath = null)
     {
@@ -159,6 +168,11 @@ public static partial class AntigravityLocalTokenExtractor
             string? refreshToken = TryGetString(root, "refreshToken") ?? TryGetString(root, "refresh_token");
             string? clientId = TryGetString(root, "client_id") ?? TryGetString(root, "clientId");
             string? clientSecret = TryGetString(root, "client_secret") ?? TryGetString(root, "clientSecret");
+            string? accountEmail = TryGetString(root, "email")
+                                   ?? TryGetString(root, "accountEmail")
+                                   ?? TryGetString(root, "userEmail")
+                                   ?? TryGetString(root, "username")
+                                   ?? TryExtractAccountEmailFromText(jsonText);
             DateTimeOffset? expiryUtc = TryGetExpiry(root);
 
             if (!string.IsNullOrWhiteSpace(accessToken) || !string.IsNullOrWhiteSpace(refreshToken))
@@ -169,7 +183,8 @@ public static partial class AntigravityLocalTokenExtractor
                     expiryUtc,
                     clientId,
                     clientSecret,
-                    sourceLocation);
+                    sourceLocation,
+                    accountEmail);
             }
         }
         catch
@@ -184,74 +199,41 @@ public static partial class AntigravityLocalTokenExtractor
     {
         string? accessToken = null;
         string? refreshToken = null;
+        string? accountEmail = TryExtractAccountEmailFromText(content);
 
-        // First look near antigravityUnifiedStateSync.oauthToken if present in state.vscdb
-        var markerIndex = content.IndexOf("antigravityUnifiedStateSync.oauthToken", StringComparison.OrdinalIgnoreCase);
-        var searchRegion = markerIndex >= 0
-            ? content.Substring(markerIndex, Math.Min(content.Length - markerIndex, 16384))
-            : content;
+        const string marker = "antigravityUnifiedStateSync.oauthToken";
 
-        var accessMatches = AccessTokenRegex().Matches(searchRegion);
-        if (accessMatches.Count > 0)
+        // 1. Scan all occurrences of antigravityUnifiedStateSync.oauthToken in state.vscdb.
+        // Note: In state.vscdb, the first occurrence is often a JSON key index ("antigravityUnifiedStateSync.oauthToken":0),
+        // while actual SQLite ItemTable rows appear later in the file with the Base64 value concatenated immediately after the key.
+        var searchPos = 0;
+        while (searchPos < content.Length)
         {
-            accessToken = accessMatches[^1].Value;
-        }
-
-        var refreshMatches = RefreshTokenRegex().Matches(searchRegion);
-        if (refreshMatches.Count > 0)
-        {
-            refreshToken = refreshMatches[^1].Value;
-        }
-
-        // If not found in direct ASCII inside searchRegion, try full content
-        if (string.IsNullOrWhiteSpace(accessToken))
-        {
-            var allAccess = AccessTokenRegex().Matches(content);
-            if (allAccess.Count > 0)
+            var markerIndex = content.IndexOf(marker, searchPos, StringComparison.OrdinalIgnoreCase);
+            if (markerIndex < 0)
             {
-                accessToken = allAccess[^1].Value;
+                break;
             }
+
+            // Start immediately AFTER the marker key so the trailing "oauthToken" ASCII characters
+            // do not get concatenated onto the start of the adjacent SQLite value's Base64 payload.
+            var valueStart = markerIndex + marker.Length;
+            searchPos = valueStart;
+
+            var windowLength = Math.Min(content.Length - valueStart, 16384);
+            if (windowLength <= 0)
+            {
+                break;
+            }
+
+            var searchRegion = content.Substring(valueStart, windowLength);
+            TryExtractTokensFromTextOrNestedBase64(searchRegion, maxDepth: 3, ref accessToken, ref refreshToken);
         }
 
-        if (string.IsNullOrWhiteSpace(refreshToken))
+        // 2. Fallback: scan full content for direct ASCII tokens or nested Base64 blocks if still not found
+        if (string.IsNullOrWhiteSpace(accessToken) && string.IsNullOrWhiteSpace(refreshToken))
         {
-            var allRefresh = RefreshTokenRegex().Matches(content);
-            if (allRefresh.Count > 0)
-            {
-                refreshToken = allRefresh[^1].Value;
-            }
-        }
-
-        // Also check Base64 chunks near oauthTokenInfoSentinelKey or antigravityUnifiedStateSync.oauthToken
-        if (string.IsNullOrWhiteSpace(accessToken) && markerIndex >= 0)
-        {
-            foreach (Match b64Match in Regex.Matches(searchRegion, @"[A-Za-z0-9+/]{40,}={0,2}"))
-            {
-                try
-                {
-                    var decoded = Encoding.UTF8.GetString(Convert.FromBase64String(b64Match.Value));
-                    var innerAccess = AccessTokenRegex().Match(decoded);
-                    if (innerAccess.Success)
-                    {
-                        accessToken = innerAccess.Value;
-                    }
-
-                    var innerRefresh = RefreshTokenRegex().Match(decoded);
-                    if (innerRefresh.Success)
-                    {
-                        refreshToken = innerRefresh.Value;
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(accessToken))
-                    {
-                        break;
-                    }
-                }
-                catch
-                {
-                    // Ignore invalid base64 chunks
-                }
-            }
+            TryExtractTokensFromTextOrNestedBase64(content, maxDepth: 3, ref accessToken, ref refreshToken);
         }
 
         if (string.IsNullOrWhiteSpace(accessToken) && string.IsNullOrWhiteSpace(refreshToken))
@@ -265,7 +247,126 @@ public static partial class AntigravityLocalTokenExtractor
             null,
             null,
             null,
-            sourceLocation);
+            sourceLocation,
+            accountEmail);
+    }
+
+    public static string? TryDetectLocalAccountEmail(string? customPath = null)
+    {
+        foreach (var path in GetCandidateCredentialPaths(customPath))
+        {
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+
+            var extracted = TryExtractFromFile(path);
+            if (!string.IsNullOrWhiteSpace(extracted?.AccountEmail))
+            {
+                return extracted.AccountEmail;
+            }
+        }
+
+        return null;
+    }
+
+    public static string? TryExtractAccountEmailFromText(string content)
+    {
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            return null;
+        }
+
+        var lastLoginMatch = LastLoginUsernameRegex().Match(content);
+        if (lastLoginMatch.Success && lastLoginMatch.Groups.Count > 1)
+        {
+            return lastLoginMatch.Groups[1].Value.Trim();
+        }
+
+        foreach (Match emailMatch in EmailAddressRegex().Matches(content))
+        {
+            var candidate = emailMatch.Value.Trim();
+            if (candidate.EndsWith(".gserviceaccount.com", StringComparison.OrdinalIgnoreCase) ||
+                candidate.EndsWith(".googleusercontent.com", StringComparison.OrdinalIgnoreCase) ||
+                candidate.Contains("example.com", StringComparison.OrdinalIgnoreCase) ||
+                candidate.Contains("noreply", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            return candidate;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Recursively scans text and up to <paramref name="maxDepth"/> nested Base64 layers.
+    /// Antigravity IDE's state.vscdb stores antigravityUnifiedStateSync.oauthToken as a 3-layer Base64 protobuf
+    /// (Outer Topic Protobuf -> oauthTokenInfoSentinelKey Sentinel Protobuf -> OAuthTokenInfo Protobuf).
+    /// </summary>
+    private static void TryExtractTokensFromTextOrNestedBase64(
+        string region,
+        int maxDepth,
+        ref string? accessToken,
+        ref string? refreshToken)
+    {
+        var accessMatches = AccessTokenRegex().Matches(region);
+        if (accessMatches.Count > 0)
+        {
+            accessToken = accessMatches[^1].Value;
+        }
+
+        var refreshMatches = RefreshTokenRegex().Matches(region);
+        if (refreshMatches.Count > 0)
+        {
+            refreshToken = refreshMatches[^1].Value;
+        }
+
+        if (maxDepth <= 0)
+        {
+            return;
+        }
+
+        foreach (Match b64Match in Regex.Matches(region, @"[A-Za-z0-9+/]{40,}={0,2}"))
+        {
+            var decoded = TryDecodeBase64Utf8(b64Match.Value);
+            if (string.IsNullOrEmpty(decoded))
+            {
+                continue;
+            }
+
+            TryExtractTokensFromTextOrNestedBase64(decoded, maxDepth - 1, ref accessToken, ref refreshToken);
+        }
+    }
+
+    private static string? TryDecodeBase64Utf8(string candidate)
+    {
+        var trimmed = candidate.Trim();
+        var rem = trimmed.Length % 4;
+        if (rem == 1)
+        {
+            return null;
+        }
+
+        if (rem == 2)
+        {
+            trimmed += "==";
+        }
+        else if (rem == 3)
+        {
+            trimmed += "=";
+        }
+
+        try
+        {
+            var bytes = Convert.FromBase64String(trimmed);
+            return Encoding.UTF8.GetString(bytes);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static string? TryGetString(JsonElement element, string propertyName)

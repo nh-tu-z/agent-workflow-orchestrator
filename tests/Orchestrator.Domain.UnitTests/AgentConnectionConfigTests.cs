@@ -104,4 +104,108 @@ public sealed class AgentConnectionConfigTests
         Assert.Equal(0, geminiFlash.RemainingPercentage);
         Assert.True(geminiFlash.IsExhausted);
     }
+
+    [Fact]
+    public void TryExtractFromFile_WithTripleBase64StateVscdbAndLeadingKeyMetadata_ShouldExtractTokens()
+    {
+        // Simulate 3-layer nested Base64 encoding used by Antigravity IDE state.vscdb:
+        // Layer 3: OAuthTokenInfo protobuf payload containing ya29... and 1//...
+        var layer3Raw = "\n\u001cya29.a0Ad52N3_test_token_123\u0012\u0006Bearer\u001a\u00181//0g_test_refresh_45678";
+        var layer3B64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(layer3Raw));
+
+        // Layer 2: Sentinel value containing Layer 3 Base64 string
+        var layer2Raw = $"\n\u0080\u0001{layer3B64}";
+        var layer2B64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(layer2Raw));
+
+        // Layer 1: Outer topic protobuf containing oauthTokenInfoSentinelKey + Layer 2 Base64 string
+        var layer1Raw = $"\n\u0019oauthTokenInfoSentinelKey\u0012\u0084\u0001{layer2B64}";
+        var layer1B64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(layer1Raw));
+
+        // Simulate state.vscdb where the first occurrence is a JSON index at the start of the file
+        // and the actual SQLite row appears >32KB later with key concatenated directly to layer1B64.
+        var padding = new string('.', 20000);
+        var fakeVscdbContent =
+            "{\"antigravityUnifiedStateSync.oauthToken\":0,\"agy.onboarding.lastLoginUsername\":\"nhtu03@gmail.com\"}" +
+            padding +
+            "antigravityUnifiedStateSync.oauthToken" + layer1B64;
+
+        var tempFile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tempFile, fakeVscdbContent);
+            var extracted = AntigravityLocalTokenExtractor.TryExtractFromFile(tempFile);
+
+            Assert.NotNull(extracted);
+            Assert.Equal("ya29.a0Ad52N3_test_token_123", extracted.AccessToken);
+            Assert.Equal("1//0g_test_refresh_45678", extracted.RefreshToken);
+            Assert.Equal("nhtu03@gmail.com", extracted.AccountEmail);
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
+    [Fact]
+    public void AggregateAllSessions_AcrossMultipleBrainDirectories_ShouldAggregateInputCacheAndOutputTokens()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"agy_brain_test_{Guid.NewGuid():N}");
+        var ideBrain = Path.Combine(tempRoot, "antigravity", "brain");
+        var cliBrain = Path.Combine(tempRoot, "antigravity-cli", "brain");
+
+        var session1LogDir = Path.Combine(ideBrain, "11111111-1111-1111-1111-111111111111", ".system_generated", "logs");
+        var session2LogDir = Path.Combine(cliBrain, "22222222-2222-2222-2222-222222222222", ".system_generated", "logs");
+
+        Directory.CreateDirectory(session1LogDir);
+        Directory.CreateDirectory(session2LogDir);
+
+        try
+        {
+            File.WriteAllLines(
+                Path.Combine(session1LogDir, "transcript.jsonl"),
+                [
+                    """{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-29T04:00:00Z","content":"<USER_REQUEST>Hello</USER_REQUEST>"}""",
+                    """{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-29T04:00:05Z","model":"gemini-4-argon-medium","input_tokens":10000,"cache_read_tokens":0,"output_tokens":500}""",
+                    """{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-29T04:00:15Z","model":"gemini-4-argon-medium","input_tokens":2000,"cache_read_tokens":10000,"output_tokens":300}"""
+                ]);
+
+            File.WriteAllLines(
+                Path.Combine(session2LogDir, "transcript.jsonl"),
+                [
+                    """{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-29T05:00:00Z","content":"<USER_REQUEST>Build report</USER_REQUEST>"}""",
+                    """{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-29T05:00:10Z","model":"gemini-2.5-pro","input_tokens":8000,"cache_read_tokens":20000,"output_tokens":1200}"""
+                ]);
+
+            var usage = AntigravityLocalTranscriptTokenAggregator.AggregateAllSessions(
+                accountEmail: "nhtu03@gmail.com",
+                forceRefresh: true,
+                customBrainPaths: [ideBrain, cliBrain]);
+
+            Assert.Equal("nhtu03@gmail.com", usage.AccountEmail);
+            Assert.Equal(2, usage.TotalSessionsCount);
+            Assert.Equal(2, usage.TotalUserTurnsCount);
+            Assert.Equal(3, usage.TotalLlmStepsCount);
+            Assert.Equal(20000, usage.TotalInputTokens);
+            Assert.Equal(30000, usage.TotalCacheReadTokens);
+            Assert.Equal(50000, usage.TotalPromptTokens);
+            Assert.Equal(2000, usage.TotalOutputTokens);
+            Assert.Equal(52000, usage.GrandTotalTokens);
+            Assert.Equal(60.0, usage.CacheHitRatePercentage);
+            Assert.Equal(40.0, usage.UncachedInputSharePercentage);
+            Assert.Equal(28000, usage.PeakContextWindowTokens);
+            Assert.Equal(28000, usage.ActiveSessionContextWindowTokens);
+            Assert.Equal(2, usage.ModelBreakdown.Count);
+            Assert.Equal(2, usage.RecentSessions.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

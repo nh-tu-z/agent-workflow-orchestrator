@@ -17,6 +17,10 @@ public sealed class AntigravityCloudCodeUsageService(
     public const string OAuthTokenEndpoint = "https://oauth2.googleapis.com/token";
     public const string FetchAvailableModelsEndpoint = "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
 
+    // Environment variable names for optional default Google Antigravity OAuth2 client credentials
+    public const string DefaultOAuthClientIdEnvVar = "ANTIGRAVITY_OAUTH_CLIENT_ID";
+    public const string DefaultOAuthClientSecretEnvVar = "ANTIGRAVITY_OAUTH_CLIENT_SECRET";
+
     private static readonly HttpClient SharedHttpClient = new()
     {
         Timeout = TimeSpan.FromSeconds(20)
@@ -64,6 +68,12 @@ public sealed class AntigravityCloudCodeUsageService(
         var currentAccessToken = creds.AccessToken;
         var currentRefreshToken = creds.RefreshToken;
         var currentExpiryUtc = creds.ExpiryUtc;
+        var effectiveClientId = string.IsNullOrWhiteSpace(creds.ClientId)
+            ? Environment.GetEnvironmentVariable(DefaultOAuthClientIdEnvVar)
+            : creds.ClientId;
+        var effectiveClientSecret = string.IsNullOrWhiteSpace(creds.ClientSecret)
+            ? Environment.GetEnvironmentVariable(DefaultOAuthClientSecretEnvVar)
+            : creds.ClientSecret;
 
         // 3. Check if AccessToken is missing or expiring within 5 minutes -> Refresh via oauth2.googleapis.com/token
         var isTokenExpiring = currentExpiryUtc.HasValue &&
@@ -71,13 +81,13 @@ public sealed class AntigravityCloudCodeUsageService(
 
         if ((string.IsNullOrWhiteSpace(currentAccessToken) || isTokenExpiring) &&
             !string.IsNullOrWhiteSpace(currentRefreshToken) &&
-            !string.IsNullOrWhiteSpace(creds.ClientId) &&
-            !string.IsNullOrWhiteSpace(creds.ClientSecret))
+            !string.IsNullOrWhiteSpace(effectiveClientId) &&
+            !string.IsNullOrWhiteSpace(effectiveClientSecret))
         {
             var refreshResult = await RefreshAccessTokenAsync(
                 currentRefreshToken,
-                creds.ClientId,
-                creds.ClientSecret,
+                effectiveClientId,
+                effectiveClientSecret,
                 cancellationToken);
 
             if (refreshResult.IsSuccess)
@@ -110,13 +120,13 @@ public sealed class AntigravityCloudCodeUsageService(
         if (fetchResult.IsFailure &&
             fetchResult.Error.Code == "Antigravity.Unauthorized" &&
             !string.IsNullOrWhiteSpace(currentRefreshToken) &&
-            !string.IsNullOrWhiteSpace(creds.ClientId) &&
-            !string.IsNullOrWhiteSpace(creds.ClientSecret))
+            !string.IsNullOrWhiteSpace(effectiveClientId) &&
+            !string.IsNullOrWhiteSpace(effectiveClientSecret))
         {
             var refreshRetry = await RefreshAccessTokenAsync(
                 currentRefreshToken,
-                creds.ClientId,
-                creds.ClientSecret,
+                effectiveClientId,
+                effectiveClientSecret,
                 cancellationToken);
 
             if (refreshRetry.IsSuccess)
@@ -139,6 +149,10 @@ public sealed class AntigravityCloudCodeUsageService(
 
         var modelsQuota = fetchResult.Value;
         var testedAtUtc = DateTimeOffset.UtcNow;
+        var resolvedAccountEmail = !string.IsNullOrWhiteSpace(creds.AccountEmail)
+            ? creds.AccountEmail
+            : AntigravityLocalTokenExtractor.TryDetectLocalAccountEmail(config.LocalCredentialPath);
+
         var resultDto = new AgentConnectionTestResultDto(
             IsConnected: true,
             ProviderType: config.ProviderType.ToString(),
@@ -149,10 +163,20 @@ public sealed class AntigravityCloudCodeUsageService(
             ModelsQuota: modelsQuota,
             ResolvedAccessToken: currentAccessToken,
             ResolvedRefreshToken: currentRefreshToken,
-            ResolvedAccessTokenExpiryUtc: currentExpiryUtc);
+            ResolvedAccessTokenExpiryUtc: currentExpiryUtc,
+            AccountEmail: resolvedAccountEmail);
 
         _quotaCache[config.Id] = new CachedQuotaEntry(resultDto, testedAtUtc);
         return Result.Success(resultDto);
+    }
+
+    public AgentAccountTokenUsageDto AggregateAccountTokenUsage(
+        string? accountEmail = null,
+        bool forceRefresh = false)
+    {
+        return AntigravityLocalTranscriptTokenAggregator.AggregateAllSessions(
+            accountEmail,
+            forceRefresh);
     }
 
     private static Result<ExtractedAntigravityCredentials> ResolveCredentials(AgentConnectionConfig config)

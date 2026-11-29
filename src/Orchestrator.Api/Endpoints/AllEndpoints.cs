@@ -176,6 +176,15 @@ public sealed class AgentConfigEndpoints : IEndpoint
             var result = await handler.HandleAsync(new GetActiveAgentUsageQuery(forceRefresh ?? false), ct);
             return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
         }).WithName("GetActiveAgentUsage");
+
+        group.MapGet("/active/token-usage", async (
+            bool? forceRefresh,
+            IQueryHandler<GetActiveAccountTokenUsageQuery, AgentAccountTokenUsageDto> handler,
+            CancellationToken ct) =>
+        {
+            var result = await handler.HandleAsync(new GetActiveAccountTokenUsageQuery(forceRefresh ?? false), ct);
+            return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
+        }).WithName("GetActiveAccountTokenUsage");
     }
 }
 

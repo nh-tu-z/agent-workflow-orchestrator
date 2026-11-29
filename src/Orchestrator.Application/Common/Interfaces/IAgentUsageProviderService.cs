@@ -19,6 +19,56 @@ public sealed record AgentModelQuotaDto(
     bool IsExhausted,
     DateTimeOffset? ResetTimeUtc);
 
+public sealed record AgentSessionTokenSummaryDto(
+    string ConversationId,
+    string SourceBrain,
+    string Model,
+    DateTimeOffset? StartedAtUtc,
+    DateTimeOffset? UpdatedAtUtc,
+    int UserTurnsCount,
+    int LlmStepsCount,
+    long InputTokens,
+    long CacheReadTokens,
+    long TotalPromptTokens,
+    long OutputTokens,
+    long TotalTokens,
+    double CacheHitRatePercentage,
+    long CurrentContextWindowTokens,
+    long PeakContextWindowTokens);
+
+public sealed record AgentModelTokenBreakdownDto(
+    string ModelId,
+    int SessionsCount,
+    int LlmStepsCount,
+    long InputTokens,
+    long CacheReadTokens,
+    long TotalPromptTokens,
+    long OutputTokens,
+    long TotalTokens,
+    double CacheHitRatePercentage);
+
+public sealed record AgentAccountTokenUsageDto(
+    string? AccountEmail,
+    IReadOnlyList<string> ScannedBrainPaths,
+    DateTimeOffset CalculatedAtUtc,
+    int TotalSessionsCount,
+    int TotalUserTurnsCount,
+    int TotalLlmStepsCount,
+    long TotalInputTokens,
+    long TotalCacheReadTokens,
+    long TotalPromptTokens,
+    long TotalOutputTokens,
+    long GrandTotalTokens,
+    double CacheHitRatePercentage,
+    double UncachedInputSharePercentage,
+    long AvgInputTokensPerStep,
+    long AvgCacheReadTokensPerStep,
+    long AvgOutputTokensPerStep,
+    long ActiveSessionContextWindowTokens,
+    long PeakContextWindowTokens,
+    IReadOnlyList<AgentModelTokenBreakdownDto> ModelBreakdown,
+    IReadOnlyList<AgentSessionTokenSummaryDto> RecentSessions);
+
 public sealed record AgentConnectionTestResultDto(
     bool IsConnected,
     string ProviderType,
@@ -29,7 +79,8 @@ public sealed record AgentConnectionTestResultDto(
     IReadOnlyList<AgentModelQuotaDto> ModelsQuota,
     string? ResolvedAccessToken = null,
     string? ResolvedRefreshToken = null,
-    DateTimeOffset? ResolvedAccessTokenExpiryUtc = null);
+    DateTimeOffset? ResolvedAccessTokenExpiryUtc = null,
+    string? AccountEmail = null);
 
 public sealed record AgentUsageSummaryDto(
     Guid ConfigId,
@@ -42,7 +93,9 @@ public sealed record AgentUsageSummaryDto(
     int AvailableModelsCount,
     int ExhaustedModelsCount,
     int AverageRemainingPercentage,
-    IReadOnlyList<AgentModelQuotaDto> Models);
+    IReadOnlyList<AgentModelQuotaDto> Models,
+    string? AccountEmail = null,
+    AgentAccountTokenUsageDto? TokenUsage = null);
 
 public interface IAgentUsageProviderService
 {
@@ -50,4 +103,8 @@ public interface IAgentUsageProviderService
         AgentConnectionConfig config,
         bool forceRefresh = false,
         CancellationToken cancellationToken = default);
+
+    AgentAccountTokenUsageDto AggregateAccountTokenUsage(
+        string? accountEmail = null,
+        bool forceRefresh = false);
 }
