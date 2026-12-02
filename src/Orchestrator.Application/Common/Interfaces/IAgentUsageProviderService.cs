@@ -80,7 +80,11 @@ public sealed record AgentConnectionTestResultDto(
     string? ResolvedAccessToken = null,
     string? ResolvedRefreshToken = null,
     DateTimeOffset? ResolvedAccessTokenExpiryUtc = null,
-    string? AccountEmail = null);
+    string? AccountEmail = null,
+    string ConnectionModeUsed = "DirectApi",
+    string? CliVersion = null,
+    string? ResolvedCliPath = null,
+    long? ExecutionDurationMs = null);
 
 public sealed record AgentUsageSummaryDto(
     Guid ConfigId,
@@ -95,7 +99,42 @@ public sealed record AgentUsageSummaryDto(
     int AverageRemainingPercentage,
     IReadOnlyList<AgentModelQuotaDto> Models,
     string? AccountEmail = null,
-    AgentAccountTokenUsageDto? TokenUsage = null);
+    AgentAccountTokenUsageDto? TokenUsage = null,
+    string ConnectionMode = "DirectApi");
+
+public sealed record AgyCliVersionInfo(
+    string Version,
+    string ResolvedExecutablePath,
+    long DurationMs);
+
+public sealed record AgyCliUsageResult(
+    string Version,
+    string ResolvedExecutablePath,
+    long DurationMs,
+    IReadOnlyList<AgentModelQuotaDto> ModelsQuota,
+    string? RawSummary = null);
+
+public sealed record AgyCliStreamChunk(
+    string Text,
+    bool IsFinal = false,
+    bool IsError = false);
+
+public interface IAgyCliRunner
+{
+    Task<Result<AgyCliVersionInfo>> CheckVersionAsync(
+        string? executablePath = null,
+        CancellationToken cancellationToken = default);
+
+    Task<Result<AgyCliUsageResult>> FetchUsageAsync(
+        AgentConnectionConfig config,
+        CancellationToken cancellationToken = default);
+
+    IAsyncEnumerable<AgyCliStreamChunk> ExecutePromptStreamAsync(
+        AgentConnectionConfig config,
+        string prompt,
+        string? modelOverride = null,
+        CancellationToken cancellationToken = default);
+}
 
 public interface IAgentUsageProviderService
 {
