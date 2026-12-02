@@ -44,7 +44,14 @@ public sealed class AgentConfigEndpoints : IEndpoint
         string? OAuthClientId = null,
         string? OAuthClientSecret = null,
         string? GcpProjectId = null,
-        string? UserAgentHeader = null);
+        string? UserAgentHeader = null,
+        string? ConnectionMode = null,
+        string? CliExecutablePath = null,
+        string? CliExecutionMode = null,
+        string? CliWorkingDirectory = null,
+        int? CliTimeoutSeconds = null,
+        bool? CliSandboxEnabled = null,
+        bool? CliSkipPermissions = null);
 
     public void MapEndpoint(IEndpointRouteBuilder app)
     {
@@ -99,7 +106,14 @@ public sealed class AgentConfigEndpoints : IEndpoint
                 request.OAuthClientId,
                 request.OAuthClientSecret,
                 request.GcpProjectId,
-                request.UserAgentHeader);
+                request.UserAgentHeader,
+                request.ConnectionMode,
+                request.CliExecutablePath,
+                request.CliExecutionMode,
+                request.CliWorkingDirectory,
+                request.CliTimeoutSeconds,
+                request.CliSandboxEnabled,
+                request.CliSkipPermissions);
 
             var result = await handler.HandleAsync(command, ct);
             return result.IsSuccess
@@ -124,7 +138,14 @@ public sealed class AgentConfigEndpoints : IEndpoint
                 request.OAuthClientId,
                 request.OAuthClientSecret,
                 request.GcpProjectId,
-                request.UserAgentHeader);
+                request.UserAgentHeader,
+                request.ConnectionMode,
+                request.CliExecutablePath,
+                request.CliExecutionMode,
+                request.CliWorkingDirectory,
+                request.CliTimeoutSeconds,
+                request.CliSandboxEnabled,
+                request.CliSkipPermissions);
 
             var result = await handler.HandleAsync(command, ct);
             return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();
@@ -163,7 +184,14 @@ public sealed class AgentConfigEndpoints : IEndpoint
                 request.OAuthClientId,
                 request.OAuthClientSecret,
                 request.GcpProjectId,
-                request.UserAgentHeader);
+                request.UserAgentHeader,
+                request.ConnectionMode,
+                request.CliExecutablePath,
+                request.CliExecutionMode,
+                request.CliWorkingDirectory,
+                request.CliTimeoutSeconds,
+                request.CliSandboxEnabled,
+                request.CliSkipPermissions);
 
             var result = await handler.HandleAsync(command, ct);
             return result.IsSuccess ? Results.Ok(result.Value) : result.ToProblemDetails();

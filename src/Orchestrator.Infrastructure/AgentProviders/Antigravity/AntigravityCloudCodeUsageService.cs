@@ -12,6 +12,7 @@ namespace Orchestrator.Infrastructure.AgentProviders.Antigravity;
 
 public sealed class AntigravityCloudCodeUsageService(
     ILogger<AntigravityCloudCodeUsageService> logger,
+    IAgyCliRunner? agyCliRunner = null,
     HttpClient? httpClient = null) : IAgentUsageProviderService
 {
     public const string OAuthTokenEndpoint = "https://oauth2.googleapis.com/token";
@@ -57,6 +58,43 @@ public sealed class AntigravityCloudCodeUsageService(
             DateTimeOffset.UtcNow - cached.CachedAtUtc < QuotaCacheDuration)
         {
             return Result.Success(cached.Result);
+        }
+
+        // 1b. Agy CLI mode: run local `agy --version` and `agy usage --json` (no direct HTTP API calls)
+        if (config.ConnectionMode == AntigravityConnectionMode.AgyCli)
+        {
+            if (agyCliRunner is null)
+            {
+                return Result.Failure<AgentConnectionTestResultDto>(
+                    Error.Failure("AgyCli.RunnerNotConfigured", "IAgyCliRunner service is not registered."));
+            }
+
+            var cliUsageResult = await agyCliRunner.FetchUsageAsync(config, cancellationToken);
+            if (cliUsageResult.IsFailure)
+            {
+                return Result.Failure<AgentConnectionTestResultDto>(cliUsageResult.Error);
+            }
+
+            var cliUsage = cliUsageResult.Value;
+            var cliTestedAtUtc = DateTimeOffset.UtcNow;
+            var detectedEmail = AntigravityLocalTokenExtractor.TryDetectLocalAccountEmail(null);
+
+            var cliResultDto = new AgentConnectionTestResultDto(
+                IsConnected: true,
+                ProviderType: config.ProviderType.ToString(),
+                CredentialSourceUsed: config.CredentialSource.ToString(),
+                DetectedCredentialLocation: $"{cliUsage.ResolvedExecutablePath} (v{cliUsage.Version})",
+                Message: $"Connected via Agy CLI v{cliUsage.Version} ({cliUsage.ModelsQuota.Count} quota buckets retrieved in {cliUsage.DurationMs}ms).",
+                TestedAtUtc: cliTestedAtUtc,
+                ModelsQuota: cliUsage.ModelsQuota,
+                AccountEmail: detectedEmail,
+                ConnectionModeUsed: AntigravityConnectionMode.AgyCli.ToString(),
+                CliVersion: cliUsage.Version,
+                ResolvedCliPath: cliUsage.ResolvedExecutablePath,
+                ExecutionDurationMs: cliUsage.DurationMs);
+
+            _quotaCache[config.Id] = new CachedQuotaEntry(cliResultDto, cliTestedAtUtc);
+            return Result.Success(cliResultDto);
         }
 
         // 2. Resolve OAuth Credentials based on CredentialSource

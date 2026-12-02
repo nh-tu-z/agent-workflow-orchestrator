@@ -23,7 +23,8 @@ public static class DependencyInjection
         services.AddScoped<IWorkflowRepository, InMemoryWorkflowRepository>();
         services.AddScoped<IWorkflowRunRepository, InMemoryWorkflowRunRepository>();
 
-        // Agent provider usage services (Antigravity Cloud Code OAuth, Anthropic Claude) resolved by provider type
+        // Agent provider usage services (Antigravity Cloud Code OAuth / Agy CLI, Anthropic Claude) resolved by provider type
+        services.AddSingleton<IAgyCliRunner, AgyCliRunner>();
         services.AddSingleton<IAgentUsageProviderService, AntigravityCloudCodeUsageService>();
         services.AddSingleton<IAgentUsageProviderService, ClaudeUsageService>();
         services.AddSingleton<IAgentUsageProviderRegistry, AgentUsageProviderRegistry>();

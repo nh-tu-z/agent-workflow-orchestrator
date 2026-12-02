@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Orchestrator.Application.Common.Interfaces;
+using Orchestrator.Domain.AgentConfigs;
 using Orchestrator.Domain.Executions;
 using Orchestrator.Domain.Tools;
 using Orchestrator.Domain.Workflows;
@@ -40,8 +41,15 @@ public sealed class WorkflowExecutionWorker(
         var workflowRepository = scope.ServiceProvider.GetRequiredService<IWorkflowRepository>();
         var runRepository = scope.ServiceProvider.GetRequiredService<IWorkflowRunRepository>();
         var agentRepository = scope.ServiceProvider.GetRequiredService<IAgentRepository>();
+        var agentConfigRepository = scope.ServiceProvider.GetRequiredService<IAgentConfigRepository>();
+        var agyCliRunner = scope.ServiceProvider.GetService<IAgyCliRunner>();
         var toolRepository = scope.ServiceProvider.GetRequiredService<IToolRegistryRepository>();
         var toolExecutionService = scope.ServiceProvider.GetRequiredService<IToolExecutionService>();
+
+        var activeAntigravityConfig = await agentConfigRepository.GetActiveAsync(AiAgentProviderType.Antigravity, cancellationToken);
+        var useAgyCliForAgentNodes = activeAntigravityConfig is not null &&
+                                     activeAntigravityConfig.ConnectionMode == AntigravityConnectionMode.AgyCli &&
+                                     agyCliRunner is not null;
 
         var run = await runRepository.GetByIdAsync(runId, cancellationToken);
         if (run is null)
@@ -232,6 +240,54 @@ public sealed class WorkflowExecutionWorker(
                         : outcome.OutputText,
                     DurationMs: stepWatch.ElapsedMilliseconds,
                     TimestampUtc: DateTimeOffset.UtcNow));
+            }
+            else if (node.Type == WorkflowNodeType.Agent && useAgyCliForAgentNodes && activeAntigravityConfig is not null && agyCliRunner is not null)
+            {
+                string? modelOverride = null;
+                string systemInstruction = string.Empty;
+                if (node.AgentId.HasValue)
+                {
+                    var agent = await agentRepository.GetByIdAsync(node.AgentId.Value, cancellationToken);
+                    if (agent is not null)
+                    {
+                        modelOverride = string.IsNullOrWhiteSpace(agent.ModelId) ? null : agent.ModelId;
+                        systemInstruction = string.IsNullOrWhiteSpace(agent.SystemPrompt)
+                            ? string.Empty
+                            : $"System instructions:\n{agent.SystemPrompt}\n\n";
+                    }
+                }
+
+                var cliPrompt = $"{systemInstruction}Task ({node.Label}):\n{node.PromptTemplate ?? "Process the input."}\n\nInput context:\n{currentContextOutput}";
+                accumulatedOutput = string.Empty;
+
+                await foreach (var chunk in agyCliRunner.ExecutePromptStreamAsync(
+                    activeAntigravityConfig,
+                    cliPrompt,
+                    modelOverride,
+                    cancellationToken))
+                {
+                    if (chunk.IsFinal && !string.IsNullOrEmpty(chunk.Text) && string.IsNullOrEmpty(accumulatedOutput))
+                    {
+                        accumulatedOutput = chunk.Text;
+                    }
+                    else
+                    {
+                        accumulatedOutput += chunk.Text;
+                    }
+
+                    eventStream.Publish(new ExecutionStreamEvent(
+                        EventType: "node.delta",
+                        RunId: run.Id,
+                        NodeId: node.NodeId,
+                        NodeLabel: node.Label,
+                        Status: ExecutionStatus.Running.ToString(),
+                        OutputChunk: chunk.Text,
+                        DurationMs: stepWatch.ElapsedMilliseconds,
+                        TimestampUtc: DateTimeOffset.UtcNow));
+                }
+
+                originalOutputTokens = DeterministicTokenEstimator.EstimateTokens(accumulatedOutput);
+                returnedCompletionTokens = originalOutputTokens;
             }
             else
             {
