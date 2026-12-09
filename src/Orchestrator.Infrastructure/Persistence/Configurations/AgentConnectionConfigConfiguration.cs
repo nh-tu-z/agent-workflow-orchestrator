@@ -27,10 +27,47 @@ public sealed class AgentConnectionConfigConfiguration : IEntityTypeConfiguratio
             .HasMaxLength(40)
             .IsRequired();
 
+        builder.Property(x => x.ConnectionMode)
+            .HasColumnName("connection_mode")
+            .HasConversion<string>()
+            .HasMaxLength(30)
+            .HasDefaultValue(AntigravityConnectionMode.DirectApi)
+            .IsRequired();
+
         builder.Property(x => x.CredentialSource)
             .HasColumnName("credential_source")
             .HasConversion<string>()
             .HasMaxLength(40)
+            .IsRequired();
+
+        builder.Property(x => x.CliExecutablePath)
+            .HasColumnName("cli_executable_path")
+            .HasMaxLength(500);
+
+        builder.Property(x => x.CliExecutionMode)
+            .HasColumnName("cli_execution_mode")
+            .HasConversion<string>()
+            .HasMaxLength(30)
+            .HasDefaultValue(AgyCliExecutionMode.Auto)
+            .IsRequired();
+
+        builder.Property(x => x.CliWorkingDirectory)
+            .HasColumnName("cli_working_directory")
+            .HasMaxLength(500);
+
+        builder.Property(x => x.CliTimeoutSeconds)
+            .HasColumnName("cli_timeout_seconds")
+            .HasDefaultValue(AgentConnectionConfig.DefaultCliTimeoutSeconds)
+            .IsRequired();
+
+        builder.Property(x => x.CliSandboxEnabled)
+            .HasColumnName("cli_sandbox_enabled")
+            .HasDefaultValue(true)
+            .IsRequired();
+
+        builder.Property(x => x.CliSkipPermissions)
+            .HasColumnName("cli_skip_permissions")
+            .HasDefaultValue(false)
             .IsRequired();
 
         builder.Property(x => x.LocalCredentialPath)

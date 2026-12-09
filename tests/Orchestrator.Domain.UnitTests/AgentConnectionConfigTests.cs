@@ -211,4 +211,106 @@ public sealed class AgentConnectionConfigTests
             }
         }
     }
+
+    [Fact]
+    public void Create_WithAntigravityAgyCliMode_ShouldSucceedWithoutTokensAndApplyCliDefaults()
+    {
+        var result = AgentConnectionConfig.Create(
+            displayName: "Local Agy CLI",
+            providerType: AiAgentProviderType.Antigravity,
+            credentialSource: CredentialSourceType.ManualToken,
+            connectionMode: AntigravityConnectionMode.AgyCli,
+            cliExecutablePath: "  ",
+            cliExecutionMode: AgyCliExecutionMode.AcceptEdits,
+            cliTimeoutSeconds: 90,
+            cliSandboxEnabled: true,
+            cliSkipPermissions: false);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(AntigravityConnectionMode.AgyCli, result.Value.ConnectionMode);
+        Assert.Equal(AgentConnectionConfig.DefaultCliExecutablePath, result.Value.CliExecutablePath);
+        Assert.Equal(AgyCliExecutionMode.AcceptEdits, result.Value.CliExecutionMode);
+        Assert.Equal(90, result.Value.CliTimeoutSeconds);
+        Assert.True(result.Value.CliSandboxEnabled);
+        Assert.False(result.Value.CliSkipPermissions);
+    }
+
+    [Fact]
+    public void Create_WithAgyCliModeForNonAntigravityProvider_ShouldReturnCliModeOnlyForAntigravityError()
+    {
+        var result = AgentConnectionConfig.Create(
+            displayName: "Claude CLI",
+            providerType: AiAgentProviderType.Claude,
+            connectionMode: AntigravityConnectionMode.AgyCli);
+
+        Assert.True(result.IsFailure);
+        Assert.Equal(AgentConfigErrors.CliModeOnlyForAntigravity.Code, result.Error.Code);
+    }
+
+    [Fact]
+    public void ParseAgyUsageJson_WithGroupsAndDisabledBucket_ShouldMapQuotaBucketsCorrectly()
+    {
+        const string sampleCliJson = """
+        {
+          "status": "SUCCESS",
+          "response": "summary",
+          "command": {
+            "name": "usage",
+            "data": {
+              "groups": [
+                {
+                  "name": "Gemini Models",
+                  "buckets": [
+                    {
+                      "id": "gemini-weekly",
+                      "name": "Weekly Limit Remaining",
+                      "window": "weekly",
+                      "remaining_fraction": 0.76,
+                      "reset_time": "2026-12-08T15:53:20Z"
+                    }
+                  ]
+                },
+                {
+                  "name": "Claude and GPT models",
+                  "buckets": [
+                    {
+                      "id": "3p-5h",
+                      "name": "Five Hour Limit Remaining",
+                      "window": "5h",
+                      "disabled": true,
+                      "remaining_fraction": 1
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+        """;
+
+        var buckets = AgyCliRunner.ParseAgyUsageJson(sampleCliJson, out var rawSummary);
+
+        Assert.Equal("summary", rawSummary);
+        Assert.Equal(2, buckets.Count);
+
+        var weekly = Assert.Single(buckets, b => b.ModelId == "gemini-weekly");
+        Assert.Equal("Gemini Models — Weekly Limit Remaining", weekly.DisplayName);
+        Assert.Equal(76, weekly.RemainingPercentage);
+        Assert.False(weekly.IsExhausted);
+        Assert.NotNull(weekly.ResetTimeUtc);
+
+        var disabled = Assert.Single(buckets, b => b.ModelId == "3p-5h");
+        Assert.Contains("(Disabled)", disabled.DisplayName);
+        Assert.Equal(0, disabled.RemainingPercentage);
+        Assert.True(disabled.IsExhausted);
+    }
+
+    [Fact]
+    public void ResolveExecutablePath_WithDisallowedShellCharacters_ShouldFailValidation()
+    {
+        var result = AgyCliRunner.ResolveExecutablePath("agy; rm -rf /");
+
+        Assert.True(result.IsFailure);
+        Assert.Equal("AgyCli.InvalidExecutablePath", result.Error.Code);
+    }
 }

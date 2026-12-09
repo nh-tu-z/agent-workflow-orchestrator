@@ -10,6 +10,7 @@ public sealed record AgentConfigResponse(
     Guid Id,
     string DisplayName,
     string ProviderType,
+    string ConnectionMode,
     string CredentialSource,
     string? LocalCredentialPath,
     bool HasAccessToken,
@@ -20,6 +21,12 @@ public sealed record AgentConfigResponse(
     string? OAuthClientId,
     string GcpProjectId,
     string UserAgentHeader,
+    string? CliExecutablePath,
+    string CliExecutionMode,
+    string? CliWorkingDirectory,
+    int CliTimeoutSeconds,
+    bool CliSandboxEnabled,
+    bool CliSkipPermissions,
     string ConnectionStatus,
     DateTimeOffset? LastTestedAtUtc,
     string? LastErrorMessage,
@@ -32,6 +39,7 @@ public sealed record AgentConfigResponse(
             config.Id,
             config.DisplayName,
             config.ProviderType.ToString(),
+            config.ConnectionMode.ToString(),
             config.CredentialSource.ToString(),
             config.LocalCredentialPath,
             !string.IsNullOrWhiteSpace(config.AccessToken),
@@ -42,6 +50,12 @@ public sealed record AgentConfigResponse(
             config.OAuthClientId,
             config.GcpProjectId,
             config.UserAgentHeader,
+            config.CliExecutablePath,
+            config.CliExecutionMode.ToCliFlag(),
+            config.CliWorkingDirectory,
+            config.CliTimeoutSeconds,
+            config.CliSandboxEnabled,
+            config.CliSkipPermissions,
             config.ConnectionStatus.ToString(),
             config.LastTestedAtUtc,
             config.LastErrorMessage,
@@ -62,7 +76,7 @@ public sealed class GetSupportedAgentProvidersHandler
             AiAgentProviderType.Antigravity.ToString(),
             "Google Antigravity",
             "Google DeepMind",
-            "Connect to Google Antigravity IDE / CLI subscription via Cloud Code OAuth (state.vscdb, CLI token, or manual OAuth credentials).",
+            "Connect to Google Antigravity via Direct OAuth API (state.vscdb, CLI token, or manual credentials) or local Agy CLI binary subprocess.",
             true,
             "Supported"),
         new(
@@ -192,7 +206,14 @@ public sealed record CreateAgentConfigCommand(
     string? OAuthClientId,
     string? OAuthClientSecret,
     string? GcpProjectId,
-    string? UserAgentHeader) : ICommand<AgentConfigResponse>;
+    string? UserAgentHeader,
+    string? ConnectionMode = null,
+    string? CliExecutablePath = null,
+    string? CliExecutionMode = null,
+    string? CliWorkingDirectory = null,
+    int? CliTimeoutSeconds = null,
+    bool? CliSandboxEnabled = null,
+    bool? CliSkipPermissions = null) : ICommand<AgentConfigResponse>;
 
 public sealed class CreateAgentConfigValidator : AbstractValidator<CreateAgentConfigCommand>
 {
@@ -200,10 +221,14 @@ public sealed class CreateAgentConfigValidator : AbstractValidator<CreateAgentCo
     {
         RuleFor(x => x.DisplayName).NotEmpty().MaximumLength(120);
         RuleFor(x => x.ProviderType).NotEmpty().MaximumLength(40);
-        RuleFor(x => x.CredentialSource).NotEmpty().MaximumLength(40);
+        RuleFor(x => x.ConnectionMode).MaximumLength(30);
+        RuleFor(x => x.CredentialSource).MaximumLength(40);
         RuleFor(x => x.LocalCredentialPath).MaximumLength(500);
         RuleFor(x => x.GcpProjectId).MaximumLength(120);
         RuleFor(x => x.UserAgentHeader).MaximumLength(120);
+        RuleFor(x => x.CliExecutablePath).MaximumLength(500);
+        RuleFor(x => x.CliExecutionMode).MaximumLength(30);
+        RuleFor(x => x.CliWorkingDirectory).MaximumLength(500);
     }
 }
 
@@ -236,10 +261,26 @@ public sealed class CreateAgentConfigHandler(
                 AgentConfigErrors.UnsupportedProvider(providerType.ToString()));
         }
 
-        if (!Enum.TryParse<CredentialSourceType>(command.CredentialSource, ignoreCase: true, out var credentialSource))
+        var connectionMode = AntigravityConnectionMode.DirectApi;
+        if (!string.IsNullOrWhiteSpace(command.ConnectionMode) &&
+            !Enum.TryParse(command.ConnectionMode, ignoreCase: true, out connectionMode))
+        {
+            return Result.Failure<AgentConfigResponse>(
+                AgentConfigErrors.InvalidConnectionMode(command.ConnectionMode));
+        }
+
+        var credentialSource = CredentialSourceType.AutoLocalDetect;
+        if (connectionMode == AntigravityConnectionMode.DirectApi &&
+            !Enum.TryParse(command.CredentialSource, ignoreCase: true, out credentialSource))
         {
             return Result.Failure<AgentConfigResponse>(
                 Error.Validation("AgentConfigs.InvalidCredentialSource", $"Invalid credential source '{command.CredentialSource}'."));
+        }
+
+        if (!AgyCliExecutionModeExtensions.TryParse(command.CliExecutionMode, out var cliExecutionMode))
+        {
+            return Result.Failure<AgentConfigResponse>(
+                AgentConfigErrors.InvalidCliExecutionMode(command.CliExecutionMode ?? string.Empty));
         }
 
         // One active AI Agent config per provider
@@ -260,7 +301,14 @@ public sealed class CreateAgentConfigHandler(
             command.OAuthClientId,
             command.OAuthClientSecret,
             command.GcpProjectId,
-            command.UserAgentHeader);
+            command.UserAgentHeader,
+            connectionMode,
+            command.CliExecutablePath,
+            cliExecutionMode,
+            command.CliWorkingDirectory,
+            command.CliTimeoutSeconds,
+            command.CliSandboxEnabled,
+            command.CliSkipPermissions);
 
         if (createResult.IsFailure)
         {
@@ -284,7 +332,14 @@ public sealed record UpdateAgentConfigCommand(
     string? OAuthClientId,
     string? OAuthClientSecret,
     string? GcpProjectId,
-    string? UserAgentHeader) : ICommand<AgentConfigResponse>;
+    string? UserAgentHeader,
+    string? ConnectionMode = null,
+    string? CliExecutablePath = null,
+    string? CliExecutionMode = null,
+    string? CliWorkingDirectory = null,
+    int? CliTimeoutSeconds = null,
+    bool? CliSandboxEnabled = null,
+    bool? CliSkipPermissions = null) : ICommand<AgentConfigResponse>;
 
 public sealed class UpdateAgentConfigHandler(IAgentConfigRepository repository)
     : ICommandHandler<UpdateAgentConfigCommand, AgentConfigResponse>
@@ -315,10 +370,26 @@ public sealed class UpdateAgentConfigHandler(IAgentConfigRepository repository)
             }
         }
 
-        if (!Enum.TryParse<CredentialSourceType>(command.CredentialSource, ignoreCase: true, out var credentialSource))
+        var connectionMode = AntigravityConnectionMode.DirectApi;
+        if (!string.IsNullOrWhiteSpace(command.ConnectionMode) &&
+            !Enum.TryParse(command.ConnectionMode, ignoreCase: true, out connectionMode))
+        {
+            return Result.Failure<AgentConfigResponse>(
+                AgentConfigErrors.InvalidConnectionMode(command.ConnectionMode));
+        }
+
+        var credentialSource = config.CredentialSource;
+        if (connectionMode == AntigravityConnectionMode.DirectApi &&
+            !Enum.TryParse(command.CredentialSource, ignoreCase: true, out credentialSource))
         {
             return Result.Failure<AgentConfigResponse>(
                 Error.Validation("AgentConfigs.InvalidCredentialSource", $"Invalid credential source '{command.CredentialSource}'."));
+        }
+
+        if (!AgyCliExecutionModeExtensions.TryParse(command.CliExecutionMode, out var cliExecutionMode))
+        {
+            return Result.Failure<AgentConfigResponse>(
+                AgentConfigErrors.InvalidCliExecutionMode(command.CliExecutionMode ?? string.Empty));
         }
 
         var updateResult = config.UpdateDetails(
@@ -331,7 +402,14 @@ public sealed class UpdateAgentConfigHandler(IAgentConfigRepository repository)
             command.OAuthClientId,
             command.OAuthClientSecret,
             command.GcpProjectId,
-            command.UserAgentHeader);
+            command.UserAgentHeader,
+            connectionMode,
+            command.CliExecutablePath,
+            cliExecutionMode,
+            command.CliWorkingDirectory,
+            command.CliTimeoutSeconds,
+            command.CliSandboxEnabled,
+            command.CliSkipPermissions);
 
         if (updateResult.IsFailure)
         {
@@ -424,7 +502,14 @@ public sealed record TestPreviewAgentConnectionCommand(
     string? OAuthClientId,
     string? OAuthClientSecret,
     string? GcpProjectId,
-    string? UserAgentHeader) : ICommand<AgentConnectionTestResultDto>;
+    string? UserAgentHeader,
+    string? ConnectionMode = null,
+    string? CliExecutablePath = null,
+    string? CliExecutionMode = null,
+    string? CliWorkingDirectory = null,
+    int? CliTimeoutSeconds = null,
+    bool? CliSandboxEnabled = null,
+    bool? CliSkipPermissions = null) : ICommand<AgentConnectionTestResultDto>;
 
 public sealed class TestPreviewAgentConnectionHandler(
     IAgentConfigRepository repository,
@@ -442,10 +527,26 @@ public sealed class TestPreviewAgentConnectionHandler(
                 AgentConfigErrors.UnsupportedProvider(command.ProviderType));
         }
 
-        if (!Enum.TryParse<CredentialSourceType>(command.CredentialSource, ignoreCase: true, out var credentialSource))
+        var connectionMode = AntigravityConnectionMode.DirectApi;
+        if (!string.IsNullOrWhiteSpace(command.ConnectionMode) &&
+            !Enum.TryParse(command.ConnectionMode, ignoreCase: true, out connectionMode))
+        {
+            return Result.Failure<AgentConnectionTestResultDto>(
+                AgentConfigErrors.InvalidConnectionMode(command.ConnectionMode));
+        }
+
+        var credentialSource = CredentialSourceType.AutoLocalDetect;
+        if (connectionMode == AntigravityConnectionMode.DirectApi &&
+            !Enum.TryParse(command.CredentialSource, ignoreCase: true, out credentialSource))
         {
             return Result.Failure<AgentConnectionTestResultDto>(
                 Error.Validation("AgentConfigs.InvalidCredentialSource", $"Invalid credential source '{command.CredentialSource}'."));
+        }
+
+        if (!AgyCliExecutionModeExtensions.TryParse(command.CliExecutionMode, out var cliExecutionMode))
+        {
+            return Result.Failure<AgentConnectionTestResultDto>(
+                AgentConfigErrors.InvalidCliExecutionMode(command.CliExecutionMode ?? string.Empty));
         }
 
         var existingActive = await repository.GetActiveAsync(providerType, cancellationToken);
@@ -467,7 +568,14 @@ public sealed class TestPreviewAgentConnectionHandler(
             command.OAuthClientId ?? existingActive?.OAuthClientId,
             command.OAuthClientSecret ?? existingActive?.OAuthClientSecret,
             command.GcpProjectId,
-            command.UserAgentHeader);
+            command.UserAgentHeader,
+            connectionMode,
+            command.CliExecutablePath,
+            cliExecutionMode,
+            command.CliWorkingDirectory,
+            command.CliTimeoutSeconds,
+            command.CliSandboxEnabled,
+            command.CliSkipPermissions);
 
         if (tempConfigResult.IsFailure)
         {
@@ -585,7 +693,8 @@ public sealed class GetActiveAgentUsageHandler(
             avgRemaining,
             models,
             AccountEmail: tokenUsage.AccountEmail ?? testData.AccountEmail,
-            TokenUsage: tokenUsage);
+            TokenUsage: tokenUsage,
+            ConnectionMode: activeConfig.ConnectionMode.ToString());
 
         return Result.Success(summary);
     }
